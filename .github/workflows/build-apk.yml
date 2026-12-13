@@ -69,29 +69,6 @@ jobs:
                       f.write(updated)
                   print(f"Updated compileSdk in {path}")
 
-          groovy_root = "android/build.gradle"
-          if os.path.exists(groovy_root):
-              with open(groovy_root, "r", encoding="utf-8") as f:
-                  rcontent = f.read()
-
-              addon = """
-          subprojects { subproject ->
-              subproject.afterEvaluate {
-                  if (subproject.hasProperty("android")) {
-                      subproject.android {
-                          if (compileSdk != null && compileSdk < 34) {
-                              compileSdk = 34
-                          }
-                      }
-                  }
-              }
-          }
-          """
-              if "subproject.hasProperty(\"android\")" not in rcontent:
-                  with open(groovy_root, "w", encoding="utf-8") as f:
-                      f.write(rcontent + "\n" + addon)
-                  print(f"Added subproject compileSdk guard to {groovy_root}")
-
           kts_root = "android/build.gradle.kts"
           if os.path.exists(kts_root):
               with open(kts_root, "r", encoding="utf-8") as f:
@@ -99,8 +76,8 @@ jobs:
 
               kts_addon = """
           subprojects {
-              afterEvaluate {
-                  extensions.findByName("android")?.let { ext ->
+              val applyMinCompileSdk: (Project) -> Unit = { p ->
+                  p.extensions.findByName("android")?.let { ext ->
                       try {
                           val setter = ext.javaClass.getMethod("setCompileSdk", Int::class.javaPrimitiveType)
                           val getter = ext.javaClass.getMethod("getCompileSdk")
@@ -112,12 +89,45 @@ jobs:
                       }
                   }
               }
+              if (state.executed) {
+                  applyMinCompileSdk(this)
+              } else {
+                  afterEvaluate { applyMinCompileSdk(this) }
+              }
           }
           """
-              if "setCompileSdk" not in kcontent:
+              if "applyMinCompileSdk" not in kcontent:
                   with open(kts_root, "w", encoding="utf-8") as f:
                       f.write(kcontent + "\n" + kts_addon)
-                  print(f"Added subproject compileSdk guard to {kts_root}")
+                  print(f"Added safe subproject compileSdk guard to {kts_root}")
+
+          groovy_root = "android/build.gradle"
+          if os.path.exists(groovy_root):
+              with open(groovy_root, "r", encoding="utf-8") as f:
+                  rcontent = f.read()
+
+              addon = """
+          subprojects { subproject ->
+              def applyMinSdk = {
+                  if (subproject.hasProperty("android")) {
+                      subproject.android {
+                          if (compileSdk != null && compileSdk < 34) {
+                              compileSdk = 34
+                          }
+                      }
+                  }
+              }
+              if (subproject.state.executed) {
+                  applyMinSdk()
+              } else {
+                  subproject.afterEvaluate { applyMinSdk() }
+              }
+          }
+          """
+              if "applyMinSdk" not in rcontent:
+                  with open(groovy_root, "w", encoding="utf-8") as f:
+                      f.write(rcontent + "\n" + addon)
+                  print(f"Added safe subproject compileSdk guard to {groovy_root}")
           EOF
 
       - name: Install dependencies
