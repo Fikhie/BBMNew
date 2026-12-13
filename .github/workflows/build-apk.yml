@@ -31,23 +31,26 @@ jobs:
             flutter create . --project-name bbm_clone --org com.example.bbmclone
           fi
 
-      - name: Set compileSdk and targetSdk to 36
+      - name: Force compileSdk and targetSdk to 36
         working-directory: ./android_app
         run: |
-          if [ -f "android/app/build.gradle" ]; then
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/g' android/app/build.gradle
-            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 35/g' android/app/build.gradle
-            sed -i 's/compileSdk [0-9]\+/compileSdk = 35/g' android/app/build.gradle
-            sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 35/g' android/app/build.gradle
-            sed -i 's/targetSdkVersion flutter.targetSdkVersion/targetSdkVersion 35/g' android/app/build.gradle
-            sed -i 's/targetSdk [0-9]\+/targetSdk = 35/g' android/app/build.gradle
-          fi
-          if [ -f "android/app/build.gradle.kts" ]; then
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 35/g' android/app/build.gradle.kts
-            sed -i 's/compileSdk = [0-9]\+/compileSdk = 35/g' android/app/build.gradle.kts
-            sed -i 's/targetSdk = flutter.targetSdkVersion/targetSdk = 35/g' android/app/build.gradle.kts
-            sed -i 's/targetSdk = [0-9]\+/targetSdk = 35/g' android/app/build.gradle.kts
-          fi
+          python3 - << 'EOF'
+          import glob, re
+
+          files = glob.glob("android/**/build.gradle*", recursive=True)
+          for path in files:
+              with open(path, "r", encoding="utf-8") as f:
+                  content = f.read()
+
+              updated = re.sub(r'(compileSdk(?:\s*=\s*|\s+Version\s*=?\s*))(?:\d+|flutter\.[a-zA-Z0-9_]+)', r'\g<1>36', content)
+              updated = re.sub(r'(targetSdk(?:\s*=\s*|\s+Version\s*=?\s*))(?:\d+|flutter\.[a-zA-Z0-9_]+)', r'\g<1>36', updated)
+
+              if updated != content:
+                  with open(path, "w", encoding="utf-8") as f:
+                      f.write(updated)
+                  print("Updated:", path)
+          EOF
+          grep -rnE "compileSdk|targetSdk" android/app/build.gradle* || true
 
       - name: Install dependencies
         working-directory: ./android_app
