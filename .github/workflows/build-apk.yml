@@ -1,0 +1,46 @@
+name: Build Flutter Android APK
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Create Flutter project files if missing
+        working-directory: ./android_app
+        run: |
+          if [ ! -d "android" ]; then
+            flutter create . --project-name bbm_clone --org com.example.bbmclone
+          fi
+
+      - name: Install dependencies
+        working-directory: ./android_app
+        run: flutter pub get
+
+      - name: Build release APK
+        working-directory: ./android_app
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbm-lokal-release-apk
+          path: android_app/build/app/outputs/flutter-apk/app-release.apk
