@@ -8,6 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -18,11 +19,13 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+          cache: 'gradle'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
+          cache: true
 
       - name: Create Flutter project files if missing
         working-directory: ./android_app
@@ -31,26 +34,27 @@ jobs:
             flutter create . --project-name bbm_clone --org com.example.bbmclone
           fi
 
-      - name: Force compileSdk and targetSdk to 36
+      - name: Ensure compileSdk is at least 34
         working-directory: ./android_app
         run: |
-          python3 - << 'EOF'
+          python3 - <<'EOF'
           import glob, re
 
-          files = glob.glob("android/**/build.gradle*", recursive=True)
-          for path in files:
+          for path in glob.glob("android/app/build.gradle*"):
               with open(path, "r", encoding="utf-8") as f:
                   content = f.read()
 
-              updated = re.sub(r'(compileSdk(?:\s*=\s*|\s+Version\s*=?\s*))(?:\d+|flutter\.[a-zA-Z0-9_]+)', r'\g<1>36', content)
-              updated = re.sub(r'(targetSdk(?:\s*=\s*|\s+Version\s*=?\s*))(?:\d+|flutter\.[a-zA-Z0-9_]+)', r'\g<1>36', updated)
+              updated = re.sub(
+                  r"\bcompileSdk(?:Version)?\s*=?\s*(\d+)",
+                  lambda m: m.group(0).replace(m.group(1), str(max(34, int(m.group(1))))),
+                  content,
+              )
 
               if updated != content:
                   with open(path, "w", encoding="utf-8") as f:
                       f.write(updated)
-                  print("Updated:", path)
+                  print(f"Updated compileSdk in {path}")
           EOF
-          grep -rnE "compileSdk|targetSdk" android/app/build.gradle* || true
 
       - name: Install dependencies
         working-directory: ./android_app
