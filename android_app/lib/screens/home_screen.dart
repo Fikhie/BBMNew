@@ -14,14 +14,13 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   String _myPin = 'MEMUAT...';
-  List> _contacts = [];
+  List<Map<String, dynamic>> _contacts = [];
 
   @override
   void initState() {
     super.initState();
     _initHome();
 
-    // Segarkan daftar kontak jika ada pesan masuk dari PIN baru
     SocketService.instance.onMessage.listen((msg) async {
       final peerPin = (msg['peerPin'] ?? '').toString();
       if (peerPin.isNotEmpty) {
@@ -123,7 +122,6 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       body: Column(
         children: [
-          // Kartu PIN 9 karakter milik sendiri
           Container(
             width: double.infinity,
             color: const Color(0xFF1E293B),
@@ -163,8 +161,6 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
-
-          // Daftar kontak
           Expanded(
             child: _contacts.isEmpty
                 ? const Center(
