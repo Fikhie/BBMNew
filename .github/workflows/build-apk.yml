@@ -31,7 +31,7 @@ jobs:
             flutter create . --project-name bbm_clone --org com.example.bbmclone
           fi
 
-      - name: Set compileSdk and targetSdk to 35
+      - name: Set compileSdk and targetSdk to 36
         working-directory: ./android_app
         run: |
           if [ -f "android/app/build.gradle" ]; then
