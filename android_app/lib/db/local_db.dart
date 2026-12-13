@@ -4,17 +4,18 @@ import 'package:sqflite/sqflite.dart';
 class LocalDb {
   LocalDb._();
   static final LocalDb instance = LocalDb._();
-  static Database? _db;
+
+  static Database? _database;
 
   Future<Database> get database async {
-    if (_db != null) return _db!;
-    _db = await _initDb();
-    return _db!;
+    if (_database != null) return _database!;
+    _database = await _initDb();
+    return _database!;
   }
 
   Future<Database> _initDb() async {
     final dbPath = await getDatabasesPath();
-    final path = join(dbPath, 'bbm_clone.db');
+    final path = join(dbPath, 'app_chat.db');
 
     return openDatabase(
       path,
@@ -23,27 +24,24 @@ class LocalDb {
         await db.execute('''
           CREATE TABLE contacts (
             pin TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            status_msg TEXT DEFAULT '',
-            last_seen INTEGER DEFAULT 0
+            name TEXT,
+            status_msg TEXT,
+            last_seen INTEGER
           )
         ''');
 
         await db.execute('''
           CREATE TABLE messages (
             id TEXT PRIMARY KEY,
-            peer_pin TEXT NOT NULL,
-            is_me INTEGER NOT NULL,
-            msg_type TEXT NOT NULL,
-            content TEXT NOT NULL,
-            status TEXT NOT NULL,
-            created_at INTEGER NOT NULL
+            peer_pin TEXT,
+            sender_pin TEXT,
+            is_me INTEGER,
+            msg_type TEXT,
+            content TEXT,
+            status TEXT,
+            created_at INTEGER
           )
         ''');
-
-        await db.execute(
-          'CREATE INDEX idx_messages_peer ON messages (peer_pin, created_at)',
-        );
       },
     );
   }
@@ -52,6 +50,7 @@ class LocalDb {
     required String pin,
     required String name,
     String statusMsg = '',
+    int? lastSeen,
   }) async {
     final db = await database;
     await db.insert(
@@ -60,7 +59,7 @@ class LocalDb {
         'pin': pin.trim().toUpperCase(),
         'name': name.trim(),
         'status_msg': statusMsg,
-        'last_seen': DateTime.now().millisecondsSinceEpoch,
+        'last_seen': lastSeen ?? DateTime.now().millisecondsSinceEpoch,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -74,10 +73,11 @@ class LocalDb {
   Future<void> insertMessage({
     required String id,
     required String peerPin,
+    required String senderPin,
     required bool isMe,
-    required String msgType, // 'text' atau 'ping'
+    required String msgType,
     required String content,
-    required String status, // 'pending', 'sent', 'delivered', 'read'
+    required String status,
     int? createdAt,
   }) async {
     final db = await database;
@@ -86,6 +86,7 @@ class LocalDb {
       {
         'id': id,
         'peer_pin': peerPin.trim().toUpperCase(),
+        'sender_pin': senderPin.trim().toUpperCase(),
         'is_me': isMe ? 1 : 0,
         'msg_type': msgType,
         'content': content,
