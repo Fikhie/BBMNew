@@ -12,10 +12,10 @@ class SocketService {
   io.Socket? _socket;
   String? _myPin;
 
-  final StreamController<dynamic> _messageCtrl =
-      StreamController<dynamic>.broadcast();
-  final StreamController<dynamic> _statusCtrl =
-      StreamController<dynamic>.broadcast();
+  final StreamController> _messageCtrl =
+      StreamController>.broadcast();
+  final StreamController> _statusCtrl =
+      StreamController>.broadcast();
 
   Stream> get onMessage => _messageCtrl.stream;
   Stream> get onStatusUpdate => _statusCtrl.stream;
