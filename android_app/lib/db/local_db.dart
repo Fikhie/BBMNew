@@ -66,7 +66,7 @@ class LocalDb {
     );
   }
 
-  Future<List>> getContacts() async {
+  Future<List<Map<String, dynamic>>> getContacts() async {
     final db = await database;
     return db.query('contacts', orderBy: 'name ASC');
   }
@@ -75,9 +75,9 @@ class LocalDb {
     required String id,
     required String peerPin,
     required bool isMe,
-    required String msgType, // 'text' atau 'ping'
+    required String msgType,
     required String content,
-    required String status, // 'pending', 'sent', 'delivered', 'read'
+    required String status,
     int? createdAt,
   }) async {
     final db = await database;
@@ -106,7 +106,7 @@ class LocalDb {
     );
   }
 
-  Future<List>> getMessagesByPeer(String peerPin) async {
+  Future<List<Map<String, dynamic>>> getMessagesByPeer(String peerPin) async {
     final db = await database;
     return db.query(
       'messages',
