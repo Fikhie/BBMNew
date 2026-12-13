@@ -47,7 +47,7 @@ jobs:
         working-directory: ./android_app
         run: |
           python3 - <<'EOF'
-          import glob, re
+          import glob, os, re
 
           for path in glob.glob("android/app/build.gradle*"):
               with open(path, "r", encoding="utf-8") as f:
@@ -69,8 +69,9 @@ jobs:
                       f.write(updated)
                   print(f"Updated compileSdk in {path}")
 
-          for root_gradle in glob.glob("android/build.gradle*"):
-              with open(root_gradle, "r", encoding="utf-8") as f:
+          groovy_root = "android/build.gradle"
+          if os.path.exists(groovy_root):
+              with open(groovy_root, "r", encoding="utf-8") as f:
                   rcontent = f.read()
 
               addon = """
@@ -87,9 +88,36 @@ jobs:
           }
           """
               if "subproject.hasProperty(\"android\")" not in rcontent:
-                  with open(root_gradle, "w", encoding="utf-8") as f:
+                  with open(groovy_root, "w", encoding="utf-8") as f:
                       f.write(rcontent + "\n" + addon)
-                  print(f"Added subproject compileSdk guard to {root_gradle}")
+                  print(f"Added subproject compileSdk guard to {groovy_root}")
+
+          kts_root = "android/build.gradle.kts"
+          if os.path.exists(kts_root):
+              with open(kts_root, "r", encoding="utf-8") as f:
+                  kcontent = f.read()
+
+              kts_addon = """
+          subprojects {
+              afterEvaluate {
+                  extensions.findByName("android")?.let { ext ->
+                      try {
+                          val setter = ext.javaClass.getMethod("setCompileSdk", Int::class.javaPrimitiveType)
+                          val getter = ext.javaClass.getMethod("getCompileSdk")
+                          val current = getter.invoke(ext) as? Int
+                          if (current == null || current < 34) {
+                              setter.invoke(ext, 34)
+                          }
+                      } catch (_: Exception) {
+                      }
+                  }
+              }
+          }
+          """
+              if "setCompileSdk" not in kcontent:
+                  with open(kts_root, "w", encoding="utf-8") as f:
+                      f.write(kcontent + "\n" + kts_addon)
+                  print(f"Added subproject compileSdk guard to {kts_root}")
           EOF
 
       - name: Install dependencies
@@ -105,4 +133,3 @@ jobs:
         with:
           name: bbm-lokal-release-apk
           path: android_app/build/app/outputs/flutter-apk/app-release.apk
-
