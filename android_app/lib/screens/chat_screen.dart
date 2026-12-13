@@ -18,7 +18,7 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _msgCtrl = TextEditingController();
-  List> _messages = [];
+  List<Map<String, dynamic>> _messages = [];
 
   @override
   void initState() {
@@ -49,7 +49,6 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
     setState(() => _messages = rows);
 
-    // Cari pesan dari teman (is_me == 0) yang belum ditandai read
     final unreadIds = <String>[];
     for (final row in rows) {
       final isMe = (row['is_me'] ?? 0) == 1;
