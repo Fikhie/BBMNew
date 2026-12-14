@@ -1,7 +1,7 @@
 name: bbm_clone
-description: BBM Lokal klasik dengan Login/Daftar (Nama, No HP, Password), PIN 9 karakter + Barcode/QR, status D/R, dan PING.
+description: BBM Classic dengan Firebase sebagai jalur utama (Daftar Nama/Email/Pass, Login Email/Pass), PIN 9 karakter + Barcode/QR, status D/R, dan PING.
 publish_to: 'none'
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -9,10 +9,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  firebase_core: ^3.8.1
+  firebase_auth: ^5.3.4
+  firebase_database: ^11.1.7
   sqflite: ^2.3.3
   path: ^1.9.0
   shared_preferences: ^2.2.3
-  socket_io_client: ^2.0.3+1
   vibration: ^2.0.0
   qr_flutter: ^4.1.0
   mobile_scanner: ^6.0.2

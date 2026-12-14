@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../db/local_db.dart';
 import '../services/auth_service.dart';
+import '../services/firebase_chat_service.dart';
 import '../services/pin_service.dart';
-import '../services/socket_service.dart';
 import 'auth_screen.dart';
 import 'chat_screen.dart';
 import 'pin_barcode_screen.dart';
@@ -18,9 +18,9 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   String _myPin = 'MEMUAT...';
   String _myName = 'BBM User';
-  String _myPhone = '-';
-  String _statusMsg = 'Available - BBM Lokal';
-  bool _connected = SocketService.instance.isConnected;
+  String _myEmail = '-';
+  String _statusMsg = 'Available - BBM Classic';
+  bool _connected = FirebaseChatService.instance.isConnected;
   int _selectedTab = 0;
   List<Map<String, dynamic>> _contacts = [];
 
@@ -29,22 +29,22 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _initHome();
 
-    _connected = SocketService.instance.isConnected;
-    SocketService.instance.onConnectionChanged.listen((isConn) {
+    FirebaseChatService.instance.onConnectionChanged.listen((isConn) {
       if (mounted) {
         setState(() => _connected = isConn);
       }
     });
 
-    SocketService.instance.onMessage.listen((msg) async {
-      final peerPin = (msg['peerPin'] ?? '').toString();
+    FirebaseChatService.instance.onMessage.listen((msg) async {
+      final peerPin = (msg['peerPin'] ?? '').toString().toUpperCase();
       if (peerPin.isNotEmpty) {
         final existing = await LocalDb.instance.getContacts();
         final found = existing.any((c) => c['pin'] == peerPin);
         if (!found) {
+          final remoteName = await AuthService.lookupContactNameByPin(peerPin);
           await LocalDb.instance.upsertContact(
             pin: peerPin,
-            name: 'PIN $peerPin',
+            name: remoteName ?? 'PIN $peerPin',
             statusMsg: 'Pesan baru masuk',
           );
         }
@@ -55,12 +55,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _initHome() async {
     final profile = await AuthService.getProfile();
+    final pin = profile['pin'] ?? '---------';
+    await FirebaseChatService.instance.startForMyPin(pin);
+
     if (!mounted) return;
     setState(() {
       _myName = profile['name'] ?? 'BBM User';
-      _myPhone = profile['phone'] ?? '-';
-      _myPin = profile['pin'] ?? '---------';
-      _statusMsg = profile['statusMsg'] ?? 'Available - BBM Lokal';
+      _myEmail = profile['email'] ?? '-';
+      _myPin = pin;
+      _statusMsg = profile['statusMsg'] ?? 'Available - BBM Classic';
+      _connected = FirebaseChatService.instance.isConnected;
     });
     await _loadContacts();
   }
@@ -103,9 +107,9 @@ class _HomeScreenState extends State<HomeScreen> {
               controller: nameCtrl,
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(
-                labelText: 'Nama Kontak',
+                labelText: 'Nama Kontak (opsional)',
                 labelStyle: TextStyle(color: Colors.white70),
-                hintText: 'Contoh: Budi',
+                hintText: 'Kosongkan untuk cek otomatis',
                 hintStyle: TextStyle(color: Colors.white38),
               ),
             ),
@@ -129,9 +133,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
                 return;
               }
-              final displayName = nameCtrl.text.trim().isEmpty
-                  ? 'PIN $targetPin'
-                  : nameCtrl.text.trim();
+              final customName = nameCtrl.text.trim();
+              final remoteName = customName.isEmpty
+                  ? await AuthService.lookupContactNameByPin(targetPin)
+                  : null;
+              final displayName = customName.isNotEmpty
+                  ? customName
+                  : (remoteName ?? 'PIN $targetPin');
 
               await LocalDb.instance.upsertContact(
                 pin: targetPin,
@@ -250,13 +258,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       decoration: BoxDecoration(
                         color: _connected
                             ? Colors.green.withValues(alpha: 0.25)
-                            : Colors.red.withValues(alpha: 0.25),
+                            : Colors.orange.withValues(alpha: 0.25),
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
-                        _connected ? 'ONLINE' : 'OFFLINE',
+                        _connected ? 'ONLINE' : 'SYNC',
                         style: TextStyle(
-                          color: _connected ? Colors.lightGreenAccent : Colors.redAccent,
+                          color: _connected ? Colors.lightGreenAccent : Colors.orangeAccent,
                           fontSize: 10,
                           fontWeight: FontWeight.bold,
                         ),
@@ -429,7 +437,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const SizedBox(height: 8),
               Text('Nama: $_myName', style: const TextStyle(color: Colors.white, fontSize: 15)),
               const SizedBox(height: 4),
-              Text('No HP: $_myPhone', style: const TextStyle(color: Colors.white70, fontSize: 14)),
+              Text('Email: $_myEmail', style: const TextStyle(color: Colors.white70, fontSize: 14)),
               const SizedBox(height: 4),
               Text(
                 'PIN 9 Karakter: $_myPin',

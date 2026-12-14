@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
+import '../services/firebase_chat_service.dart';
 import 'home_screen.dart';
 
 class AuthScreen extends StatefulWidget {
@@ -14,13 +15,13 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _loading = false;
 
   final _nameCtrl = TextEditingController();
-  final _phoneCtrl = TextEditingController();
+  final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
 
   @override
   void dispose() {
     _nameCtrl.dispose();
-    _phoneCtrl.dispose();
+    _emailCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
   }
@@ -31,15 +32,19 @@ class _AuthScreenState extends State<AuthScreen> {
 
     if (_isLoginMode) {
       errorMsg = await AuthService.loginAccount(
-        phone: _phoneCtrl.text,
+        email: _emailCtrl.text,
         password: _passCtrl.text,
       );
     } else {
       errorMsg = await AuthService.registerAccount(
         name: _nameCtrl.text,
-        phone: _phoneCtrl.text,
+        email: _emailCtrl.text,
         password: _passCtrl.text,
       );
+    }
+
+    if (errorMsg == null) {
+      await FirebaseChatService.instance.startForMyPin();
     }
 
     if (!mounted) return;
@@ -84,7 +89,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'BBM CLASSIC LOKAL',
+                    'BBM CLASSIC FIREBASE',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 18,
@@ -99,7 +104,6 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 18),
 
-                  // Toggle Login / Daftar
                   Row(
                     children: [
                       Expanded(
@@ -150,15 +154,15 @@ class _AuthScreenState extends State<AuthScreen> {
                   ],
 
                   TextField(
-                    controller: _phoneCtrl,
-                    keyboardType: TextInputType.phone,
+                    controller: _emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
                     style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      labelText: 'No HP',
-                      hintText: 'Contoh: 081234567890',
+                      labelText: 'Email',
+                      hintText: 'Contoh: nama@email.com',
                       hintStyle: TextStyle(color: Colors.white38),
                       labelStyle: TextStyle(color: Colors.white70),
-                      prefixIcon: Icon(Icons.phone, color: Colors.lightBlueAccent),
+                      prefixIcon: Icon(Icons.email, color: Colors.lightBlueAccent),
                       filled: true,
                       fillColor: Color(0xFF14171C),
                       border: OutlineInputBorder(),

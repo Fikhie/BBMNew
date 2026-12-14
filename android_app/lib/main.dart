@@ -1,14 +1,19 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
 import 'services/auth_service.dart';
-import 'services/socket_service.dart';
+import 'services/firebase_chat_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Ganti IP di bawah ini sesuai IPv4 PC / server aktif Anda
-  await SocketService.instance.connect('http://192.168.1.17:3000');
+  await Firebase.initializeApp();
+
   final loggedIn = await AuthService.isLoggedIn();
+  if (loggedIn) {
+    await FirebaseChatService.instance.startForMyPin();
+  }
+
   runApp(BbmCloneApp(isLoggedIn: loggedIn));
 }
 

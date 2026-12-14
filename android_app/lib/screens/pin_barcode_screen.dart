@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../db/local_db.dart';
+import '../services/auth_service.dart';
 import '../services/pin_service.dart';
 
 class PinBarcodeScreen extends StatefulWidget {
@@ -27,15 +28,15 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
     if (_handledScan) return;
     for (final barcode in capture.barcodes) {
       final raw = (barcode.rawValue ?? '').trim().toUpperCase();
-      // Mendukung format langsung PIN 9 karakter atau teks yang mengandung PIN 9 karakter
       final match = RegExp(r'[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{9}').firstMatch(raw);
       final candidatePin = match?.group(0) ?? raw;
 
       if (PinService.isValidPin(candidatePin)) {
         _handledScan = true;
+        final remoteName = await AuthService.lookupContactNameByPin(candidatePin);
         await LocalDb.instance.upsertContact(
           pin: candidatePin,
-          name: 'PIN $candidatePin',
+          name: remoteName ?? 'PIN $candidatePin',
           statusMsg: 'Ditambahkan via Barcode',
         );
         if (!mounted) return;

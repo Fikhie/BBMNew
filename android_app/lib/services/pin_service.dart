@@ -22,15 +22,28 @@ class PinService {
     return regex.hasMatch(clean);
   }
 
-  static Future<String> getOrCreateMyPin() async {
+  static Future<String?> getSavedLocalPin() async {
     final prefs = await SharedPreferences.getInstance();
     final existing = prefs.getString(_pinKey);
     if (existing != null && isValidPin(existing)) {
       return existing;
     }
+    return null;
+  }
+
+  static Future<void> saveLocalPin(String pin) async {
+    final clean = pin.trim().toUpperCase();
+    if (!isValidPin(clean)) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_pinKey, clean);
+  }
+
+  static Future<String> getOrCreateMyPin() async {
+    final existing = await getSavedLocalPin();
+    if (existing != null) return existing;
 
     final newPin = generatePin();
-    await prefs.setString(_pinKey, newPin);
+    await saveLocalPin(newPin);
     return newPin;
   }
 }

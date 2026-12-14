@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import '../db/local_db.dart';
-import '../services/socket_service.dart';
+import '../services/firebase_chat_service.dart';
 
 class ChatScreen extends StatefulWidget {
   final String peerPin;
@@ -25,14 +25,14 @@ class _ChatScreenState extends State<ChatScreen> {
     super.initState();
     _loadAndMarkRead();
 
-    SocketService.instance.onMessage.listen((msg) {
+    FirebaseChatService.instance.onMessage.listen((msg) {
       if ((msg['peerPin'] ?? '').toString().toUpperCase() ==
           widget.peerPin.toUpperCase()) {
         _loadAndMarkRead();
       }
     });
 
-    SocketService.instance.onStatusUpdate.listen((_) {
+    FirebaseChatService.instance.onStatusUpdate.listen((_) {
       _loadMessagesOnly();
     });
   }
@@ -56,15 +56,15 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!isMe && status != 'read') {
         final id = row['id'].toString();
         unreadIds.add(id);
-        await LocalDb.instance.updateMessageStatus(id, 'read');
       }
     }
 
     if (unreadIds.isNotEmpty) {
-      SocketService.instance.markMessagesAsRead(
+      await FirebaseChatService.instance.markMessagesAsRead(
         senderPin: widget.peerPin,
         messageIds: unreadIds,
       );
+      await _loadMessagesOnly();
     }
   }
 
@@ -73,7 +73,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
     _msgCtrl.clear();
 
-    await SocketService.instance.sendMessage(
+    await FirebaseChatService.instance.sendMessage(
       toPin: widget.peerPin,
       content: text,
       type: 'text',
@@ -82,7 +82,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _sendPing() async {
-    await SocketService.instance.sendMessage(
+    await FirebaseChatService.instance.sendMessage(
       toPin: widget.peerPin,
       content: 'PING!!!',
       type: 'ping',
