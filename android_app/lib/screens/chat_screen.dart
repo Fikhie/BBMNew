@@ -112,6 +112,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: const Color(0xFF14171C),
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -119,11 +120,11 @@ class _ChatScreenState extends State<ChatScreen> {
             Text(widget.peerName, style: const TextStyle(fontSize: 16)),
             Text(
               'PIN: ${widget.peerPin}',
-              style: const TextStyle(fontSize: 11, color: Colors.white70),
+              style: const TextStyle(fontSize: 11, color: Colors.lightBlueAccent),
             ),
           ],
         ),
-        backgroundColor: Colors.black,
+        backgroundColor: const Color(0xFF101318),
         foregroundColor: Colors.white,
         actions: [
           Padding(
@@ -131,7 +132,7 @@ class _ChatScreenState extends State<ChatScreen> {
             child: TextButton(
               onPressed: _sendPing,
               style: TextButton.styleFrom(
-                backgroundColor: Colors.redAccent,
+                backgroundColor: const Color(0xFFD32F2F),
                 foregroundColor: Colors.white,
               ),
               child: const Text(
@@ -162,11 +163,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     decoration: BoxDecoration(
                       color: isPing
-                          ? Colors.red.shade100
-                          : (isMe ? Colors.blue.shade100 : Colors.grey.shade200),
+                          ? const Color(0xFF4A1414)
+                          : (isMe ? const Color(0xFF0D476A) : const Color(0xFF232933)),
                       borderRadius: BorderRadius.circular(10),
                       border: isPing
-                          ? Border.all(color: Colors.red, width: 1.5)
+                          ? Border.all(color: Colors.redAccent, width: 1.5)
                           : null,
                     ),
                     child: Column(
@@ -178,7 +179,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           style: TextStyle(
                             fontSize: isPing ? 18 : 15,
                             fontWeight: isPing ? FontWeight.bold : FontWeight.normal,
-                            color: isPing ? Colors.red.shade900 : Colors.black87,
+                            color: isPing ? Colors.redAccent.shade100 : Colors.white,
                           ),
                         ),
                         if (isMe) ...[
@@ -189,8 +190,8 @@ class _ChatScreenState extends State<ChatScreen> {
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                               color: status == 'read'
-                                  ? Colors.blue.shade800
-                                  : Colors.black54,
+                                  ? Colors.lightBlueAccent
+                                  : Colors.white60,
                             ),
                           ),
                         ],
@@ -201,16 +202,21 @@ class _ChatScreenState extends State<ChatScreen> {
               },
             ),
           ),
-          const Divider(height: 1),
-          Padding(
+          const Divider(height: 1, color: Color(0xFF282E38)),
+          Container(
+            color: const Color(0xFF1A1E24),
             padding: const EdgeInsets.all(8),
             child: Row(
               children: [
                 Expanded(
                   child: TextField(
                     controller: _msgCtrl,
+                    style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
                       hintText: 'Ketik pesan...',
+                      hintStyle: TextStyle(color: Colors.white38),
+                      filled: true,
+                      fillColor: Color(0xFF14171C),
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -220,7 +226,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 const SizedBox(width: 8),
                 IconButton(
                   onPressed: _sendText,
-                  icon: const Icon(Icons.send, color: Colors.blue),
+                  icon: const Icon(Icons.send, color: Color(0xFF0098DA)),
                 ),
               ],
             ),

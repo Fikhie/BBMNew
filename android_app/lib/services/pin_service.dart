@@ -4,8 +4,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 class PinService {
   static const String _pinKey = 'my_bbm_pin_9';
   static const int _pinLength = 9;
-
-  // Menghindari karakter rancu seperti 0, O, 1, I, L
   static const String _alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
 
   static String generatePin({int length = _pinLength}) {
@@ -31,13 +29,6 @@ class PinService {
       return existing;
     }
 
-    final newPin = generatePin();
-    await prefs.setString(_pinKey, newPin);
-    return newPin;
-  }
-
-  static Future<String> resetPin() async {
-    final prefs = await SharedPreferences.getInstance();
     final newPin = generatePin();
     await prefs.setString(_pinKey, newPin);
     return newPin;

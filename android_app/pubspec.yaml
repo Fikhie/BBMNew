@@ -1,7 +1,7 @@
 name: bbm_clone
-description: Aplikasi chat mirip BBM dengan PIN 9 karakter, SQLite lokal, status D/R, dan PING.
+description: BBM Lokal klasik dengan Login/Daftar (Nama, No HP, Password), PIN 9 karakter + Barcode/QR, status D/R, dan PING.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -14,11 +14,23 @@ dependencies:
   shared_preferences: ^2.2.3
   socket_io_client: ^2.0.3+1
   vibration: ^2.0.0
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^6.0.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.0
+  flutter_launcher_icons: ^0.14.2
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/app_icon.png"
+  adaptive_icon_background: "#181C22"
+  adaptive_icon_foreground: "assets/icon/app_icon.png"
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icon/app_icon.png

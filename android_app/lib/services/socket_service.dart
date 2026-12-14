@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:vibration/vibration.dart';
 import '../db/local_db.dart';
@@ -11,12 +12,22 @@ class SocketService {
 
   io.Socket? _socket;
   String? _myPin;
+  String _lastError = '';
+  bool _isConnected = false;
 
-  final _messageCtrl = StreamController.broadcast();
-  final _statusCtrl = StreamController.broadcast();
+  final StreamController<Map<String, dynamic>> _messageCtrl =
+      StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<Map<String, dynamic>> _statusCtrl =
+      StreamController<Map<String, dynamic>>.broadcast();
+  final StreamController<bool> _connectionCtrl =
+      StreamController<bool>.broadcast();
 
-  Stream get onMessage => _messageCtrl.stream;
-  Stream get onStatusUpdate => _statusCtrl.stream;
+  Stream<Map<String, dynamic>> get onMessage => _messageCtrl.stream;
+  Stream<Map<String, dynamic>> get onStatusUpdate => _statusCtrl.stream;
+  Stream<bool> get onConnectionChanged => _connectionCtrl.stream;
+
+  bool get isConnected => _isConnected;
+  String get lastError => _lastError;
 
   Future<void> connect(String serverUrl) async {
     _myPin = await PinService.getOrCreateMyPin();
@@ -29,9 +40,10 @@ class SocketService {
     final socket = io.io(
       serverUrl.trim(),
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
           .enableAutoConnect()
           .enableReconnection()
+          .setReconnectionDelay(1500)
           .setQuery({'pin': _myPin!})
           .build(),
     );
@@ -39,7 +51,29 @@ class SocketService {
     _socket = socket;
 
     socket.onConnect((_) {
+      _isConnected = true;
+      _lastError = '';
+      _connectionCtrl.add(true);
+      debugPrint('BBM Socket terhubung ke $serverUrl dengan PIN $_myPin');
       socket.emit('register_pin', {'pin': _myPin});
+    });
+
+    socket.onDisconnect((_) {
+      _isConnected = false;
+      _connectionCtrl.add(false);
+      debugPrint('BBM Socket terputus');
+    });
+
+    socket.onConnectError((err) {
+      _isConnected = false;
+      _lastError = err.toString();
+      _connectionCtrl.add(false);
+      debugPrint('BBM Socket connect_error: $_lastError');
+    });
+
+    socket.onError((err) {
+      _lastError = err.toString();
+      debugPrint('BBM Socket error: $_lastError');
     });
 
     socket.on('receive_message', (data) async {
@@ -66,14 +100,12 @@ class SocketService {
         createdAt: createdAt,
       );
 
-      // Beri tahu server bahwa pesan sudah diterima (Delivered / D)
       socket.emit('message_delivered', {
         'messageId': msgId,
         'toPin': fromPin,
         'byPin': _myPin,
       });
 
-      // Efek getar khusus saat menerima PING!!!
       if (msgType == 'ping' || content.trim() == 'PING!!!') {
         final hasVibrator = await Vibration.hasVibrator();
         if (hasVibrator == true) {
@@ -160,4 +192,3 @@ class SocketService {
     return '${DateTime.now().millisecondsSinceEpoch}_$suffix';
   }
 }
-
