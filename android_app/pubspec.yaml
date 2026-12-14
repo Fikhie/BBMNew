@@ -20,7 +20,7 @@ dependencies:
   device_info_plus: ^11.1.0
   vibration: ^3.1.2
   shared_preferences: ^2.3.2
-  record: ^5.2.0
+  record: ^6.0.0
   audioplayers: ^6.1.0
   permission_handler: ^11.3.1
   image_picker: ^1.1.2
@@ -33,9 +33,9 @@ dev_dependencies:
 flutter_launcher_icons:
   android: true
   ios: false
-  image_path: "assets/icon/app_icon.png"
-  adaptive_icon_background: "#181C22"
-  adaptive_icon_foreground: "assets/icon/app_icon.png"
+  image_path: "assets/icon/app_icon_launcher.png"
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon/app_icon_launcher.png"
 
 flutter:
   uses-material-design: true
