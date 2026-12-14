@@ -2,6 +2,8 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 const server = http.createServer(app);
@@ -13,12 +15,29 @@ const io = new Server(server, {
 
 // Karakter PIN 9 digit tanpa 0, O, 1, I agar mudah dibaca
 const PIN_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const USERS_FILE = path.join(__dirname, 'users.json');
 
-// Penyimpanan sementara di memori (untuk produksi, pindahkan ke SQLite/PostgreSQL/Redis)
-const registeredPins = new Set();        // Daftar semua PIN 9 karakter yang valid
-const onlinePinToSocket = new Map();     // pin -> socket.id yang sedang aktif
-const socketToPin = new Map();           // socket.id -> pin
-const offlineQueue = new Map();          // pin -> array pesan yang tertunda saat offline
+// Penyimpanan akun permanen di server: { [pin]: { pin, name, pm, createdAt } }
+let usersByPin = {};
+if (fs.existsSync(USERS_FILE)) {
+  try {
+    usersByPin = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+  } catch (err) {
+    console.error('Gagal membaca users.json, membuat baru:', err.message);
+    usersByPin = {};
+  }
+}
+
+function saveUsersToDisk() {
+  const tempFile = `${USERS_FILE}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(usersByPin, null, 2), 'utf8');
+  fs.renameSync(tempFile, USERS_FILE);
+}
+
+const pendingPins = new Set();       // Mencegah bentrok saat 2 pendaftaran diproses bersamaan
+const onlinePinToSocket = new Map(); // pin -> socket.id yang sedang aktif
+const socketToPin = new Map();       // socket.id -> pin
+const offlineQueue = new Map();      // pin -> array pesan yang tertunda saat offline
 
 function generatePin9() {
   let pin = '';
@@ -29,14 +48,17 @@ function generatePin9() {
   return pin;
 }
 
-function createUniquePin() {
+function reserveUniquePin() {
   let pin = generatePin9();
-  while (registeredPins.has(pin)) {
+  while (usersByPin[pin] || pendingPins.has(pin)) {
     pin = generatePin9();
   }
-  registeredPins.add(pin);
-  offlineQueue.set(pin, []);
+  pendingPins.add(pin);
   return pin;
+}
+
+function releaseReservedPin(pin) {
+  pendingPins.delete(pin);
 }
 
 function enqueueOfflineMessage(targetPin, payload) {
@@ -60,7 +82,7 @@ app.get('/', (req, res) => {
   res.json({
     status: 'ok',
     service: 'BBM-style Socket.IO Server',
-    registeredPinsCount: registeredPins.size,
+    registeredUsersCount: Object.keys(usersByPin).length,
     onlineUsersCount: onlinePinToSocket.size,
   });
 });
@@ -68,26 +90,84 @@ app.get('/', (req, res) => {
 io.on('connection', (socket) => {
   console.log(`[CONNECT] socket=${socket.id}`);
 
-  // 1. Registrasi PIN baru atau login memakai PIN 9 karakter yang sudah ada
-  socket.on('auth:register_or_login', (data = {}, ack) => {
-    let pin = (data.existingPin || '').trim().toUpperCase();
+  // 1A. Daftar akun baru -> Server terbitkan PIN 9 karakter unik & simpan permanen
+  socket.on('auth:register', (data = {}, ack) => {
+    const name = String(data.name || '').trim();
+    const pm = String(data.pm || 'Available - BBM').trim();
 
-    if (pin && /^[A-Z0-9]{9}$/.test(pin)) {
-      registeredPins.add(pin);
-      if (!offlineQueue.has(pin)) offlineQueue.set(pin, []);
-    } else {
-      pin = createUniquePin();
+    if (!name) {
+      if (typeof ack === 'function') {
+        ack({ ok: false, error: 'Nama tampilan wajib diisi' });
+      }
+      return;
+    }
+
+    const pin = reserveUniquePin();
+    try {
+      const userRecord = {
+        pin,
+        name,
+        pm,
+        createdAt: Date.now(),
+      };
+
+      usersByPin[pin] = userRecord;
+      saveUsersToDisk();
+
+      if (!offlineQueue.has(pin)) {
+        offlineQueue.set(pin, []);
+      }
+
+      onlinePinToSocket.set(pin, socket.id);
+      socketToPin.set(socket.id, pin);
+
+      console.log(`[REGISTER] name="${name}" pin=${pin} -> socket=${socket.id}`);
+
+      if (typeof ack === 'function') {
+        ack({ ok: true, user: userRecord });
+      } else {
+        socket.emit('auth:registered', { ok: true, user: userRecord });
+      }
+    } catch (err) {
+      console.error('[REGISTER ERROR]', err);
+      if (typeof ack === 'function') {
+        ack({ ok: false, error: 'Gagal menyimpan akun di server' });
+      }
+    } finally {
+      releaseReservedPin(pin);
+    }
+  });
+
+  // 1B. Login memakai PIN 9 karakter yang sudah terdaftar di server
+  socket.on('auth:login', (data = {}, ack) => {
+    const pin = String(data.pin || '').trim().toUpperCase();
+    const userRecord = usersByPin[pin];
+
+    if (!pin || !userRecord) {
+      if (typeof ack === 'function') {
+        ack({ ok: false, error: 'PIN tidak ditemukan di server. Periksa kembali atau daftar baru.' });
+      } else {
+        socket.emit('auth:login_result', {
+          ok: false,
+          error: 'PIN tidak ditemukan di server. Periksa kembali atau daftar baru.',
+        });
+      }
+      return;
+    }
+
+    if (!offlineQueue.has(pin)) {
+      offlineQueue.set(pin, []);
     }
 
     onlinePinToSocket.set(pin, socket.id);
     socketToPin.set(socket.id, pin);
 
-    console.log(`[AUTH] pin=${pin} -> socket=${socket.id}`);
+    console.log(`[LOGIN] name="${userRecord.name}" pin=${pin} -> socket=${socket.id}`);
 
     if (typeof ack === 'function') {
-      ack({ ok: true, pin });
+      ack({ ok: true, user: userRecord });
     } else {
-      socket.emit('auth:registered', { pin });
+      socket.emit('auth:login_result', { ok: true, user: userRecord });
     }
 
     flushOfflineMessages(pin, socket);
@@ -96,15 +176,17 @@ io.on('connection', (socket) => {
   // 2. Kirim pesan teks atau PING!!!
   socket.on('message:send', (payload = {}, ack) => {
     const fromPin = socketToPin.get(socket.id);
-    const toPin = (payload.toPin || '').trim().toUpperCase();
+    const toPin = String(payload.toPin || '').trim().toUpperCase();
     const msgId = payload.id || `msg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     const msgType = payload.type === 'ping' ? 'ping' : 'text';
     const content = msgType === 'ping' ? 'PING!!!' : String(payload.content || '');
     const createdAt = payload.createdAt || Date.now();
 
-    if (!fromPin || !/^[A-Z0-9]{9}$/.test(toPin)) {
+    console.log(`[MSG] from=${fromPin || '-'} to=${toPin} type=${msgType} id=${msgId}`);
+
+    if (!fromPin || !usersByPin[toPin]) {
       if (typeof ack === 'function') {
-        ack({ ok: false, error: 'PIN pengirim atau tujuan tidak valid' });
+        ack({ ok: false, error: 'PIN pengirim belum login atau PIN tujuan tidak terdaftar' });
       }
       return;
     }
@@ -112,6 +194,7 @@ io.on('connection', (socket) => {
     const packet = {
       id: msgId,
       fromPin,
+      fromName: usersByPin[fromPin]?.name || fromPin,
       toPin,
       type: msgType,
       content,
@@ -139,7 +222,7 @@ io.on('connection', (socket) => {
   // 3. Konfirmasi D (Delivered) dari HP penerima setelah pesan masuk & tersimpan di SQLite lokal
   socket.on('message:delivered', (data = {}) => {
     const receiverPin = socketToPin.get(socket.id);
-    const senderPin = (data.fromPin || '').trim().toUpperCase();
+    const senderPin = String(data.fromPin || '').trim().toUpperCase();
     const msgId = data.id;
 
     if (!receiverPin || !senderPin || !msgId) return;
@@ -158,7 +241,7 @@ io.on('connection', (socket) => {
   // 4. Konfirmasi R (Read) dari HP penerima saat ruang chat dibuka & pesan terlihat
   socket.on('message:read', (data = {}) => {
     const readerPin = socketToPin.get(socket.id);
-    const senderPin = (data.fromPin || '').trim().toUpperCase();
+    const senderPin = String(data.fromPin || '').trim().toUpperCase();
     const ids = Array.isArray(data.ids) ? data.ids : data.id ? [data.id] : [];
 
     if (!readerPin || !senderPin || ids.length === 0) return;
@@ -176,13 +259,20 @@ io.on('connection', (socket) => {
     }
   });
 
-  // 5. Cek apakah PIN tujuan terdaftar
+  // 5. Cek apakah PIN tujuan terdaftar di server
   socket.on('contact:check_pin', (data = {}, ack) => {
-    const targetPin = (data.pin || '').trim().toUpperCase();
-    const exists = registeredPins.has(targetPin);
+    const targetPin = String(data.pin || '').trim().toUpperCase();
+    const user = usersByPin[targetPin];
     const isOnline = onlinePinToSocket.has(targetPin);
     if (typeof ack === 'function') {
-      ack({ ok: true, pin: targetPin, exists, online: isOnline });
+      ack({
+        ok: true,
+        pin: targetPin,
+        exists: Boolean(user),
+        name: user ? user.name : null,
+        pm: user ? user.pm : null,
+        online: isOnline,
+      });
     }
   });
 
@@ -199,6 +289,6 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => {
-  console.log(`Server berjalan di http://localhost:${PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server berjalan di http://0.0.0.0:${PORT}`);
 });
