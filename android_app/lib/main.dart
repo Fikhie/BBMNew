@@ -1,34 +1,50 @@
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
-import 'services/auth_service.dart';
-import 'services/firebase_chat_service.dart';
+import 'services/theme_service.dart';
+
+final ThemeService appThemeService = ThemeService();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
-
-  final loggedIn = await AuthService.isLoggedIn();
-  if (loggedIn) {
-    await FirebaseChatService.instance.startForMyPin();
-  }
-
-  runApp(BbmCloneApp(isLoggedIn: loggedIn));
+  await appThemeService.loadTheme();
+  runApp(const TauClassicApp());
 }
 
-class BbmCloneApp extends StatelessWidget {
-  final bool isLoggedIn;
-
-  const BbmCloneApp({super.key, required this.isLoggedIn});
+class TauClassicApp extends StatelessWidget {
+  const TauClassicApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'BBM',
-      theme: ThemeData.dark(),
-      home: isLoggedIn ? const HomeScreen() : const AuthScreen(),
+    return AnimatedBuilder(
+      animation: appThemeService,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'tau',
+          debugShowCheckedModeBanner: false,
+          theme: appThemeService.lightTheme,
+          darkTheme: appThemeService.darkTheme,
+          themeMode: appThemeService.themeMode,
+          home: StreamBuilder<User?>(
+            stream: FirebaseAuth.instance.authStateChanges(),
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return const Scaffold(
+                  body: Center(child: CircularProgressIndicator()),
+                );
+              }
+              if (snapshot.hasData && snapshot.data != null) {
+                appThemeService.loadTheme();
+                return const HomeScreen();
+              }
+              return const AuthScreen();
+            },
+          ),
+        );
+      },
     );
   }
 }

@@ -1,11 +1,18 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import '../db/local_db.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import '../main.dart';
 import '../services/auth_service.dart';
 import '../services/firebase_chat_service.dart';
-import '../services/pin_service.dart';
-import 'auth_screen.dart';
+import '../services/sound_service.dart';
+import 'call_screen.dart';
 import 'chat_screen.dart';
+import 'group_chat_screen.dart';
 import 'pin_barcode_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -16,101 +23,242 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  String _myPin = 'MEMUAT...';
-  String _myName = 'BBM User';
-  String _myEmail = '-';
-  String _statusMsg = 'Available - BBM Classic';
-  bool _connected = FirebaseChatService.instance.isConnected;
-  int _selectedTab = 0;
-  List<Map<String, dynamic>> _contacts = [];
+  final FirebaseChatService _chatService = FirebaseChatService();
+  final AuthService _authService = AuthService();
+  final SoundService _soundService = SoundService();
+  final ImagePicker _picker = ImagePicker();
+
+  int _selectedIndex = 0;
+  String _myName = 'Pengguna tau';
+  String _myPin = 'TAU000001';
+  String _myStatus = 'Aktif di tau';
+  String _myPhotoBase64 = '';
+  StreamSubscription<DatabaseEvent>? _callSub;
+  String? _lastPromptedCallId;
 
   @override
   void initState() {
     super.initState();
-    _initHome();
+    _loadProfile();
+    _listenIncomingCalls();
+  }
 
-    FirebaseChatService.instance.onConnectionChanged.listen((isConn) {
-      if (mounted) {
-        setState(() => _connected = isConn);
-      }
-    });
-
-    FirebaseChatService.instance.onMessage.listen((msg) async {
-      final peerPin = (msg['peerPin'] ?? '').toString().toUpperCase();
-      if (peerPin.isNotEmpty) {
-        final existing = await LocalDb.instance.getContacts();
-        final found = existing.any((c) => c['pin'] == peerPin);
-        if (!found) {
-          final remoteName = await AuthService.lookupContactNameByPin(peerPin);
-          await LocalDb.instance.upsertContact(
-            pin: peerPin,
-            name: remoteName ?? 'PIN $peerPin',
-            statusMsg: 'Pesan baru masuk',
+  void _listenIncomingCalls() {
+    final myUid = FirebaseAuth.instance.currentUser?.uid;
+    if (myUid == null) return;
+    _callSub = FirebaseDatabase.instance.ref('calls').onValue.listen((event) {
+      if (!mounted || !event.snapshot.exists || event.snapshot.value == null) return;
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      for (final entry in raw.entries) {
+        final data = Map<dynamic, dynamic>.from(entry.value as Map);
+        final calleeUid = (data['calleeUid'] ?? '').toString();
+        final status = (data['status'] ?? '').toString();
+        final callId = (data['callId'] ?? entry.key).toString();
+        if (calleeUid == myUid && status == 'calling' && _lastPromptedCallId != callId) {
+          _lastPromptedCallId = callId;
+          final callerUid = (data['callerUid'] ?? '').toString();
+          final isVideo = (data['callType'] ?? 'audio').toString() == 'video';
+          _soundService.startCallRingtone();
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (ctx) => AlertDialog(
+              title: Text(isVideo ? 'Video Call Masuk' : 'Telpon Masuk'),
+              content: Text('Panggilan dari pengguna PIN/UID: $callerUid'),
+              actions: [
+                TextButton(
+                  onPressed: () async {
+                    await _soundService.stopCallRingtone();
+                    await _chatService.updateCallStatus(callId, 'rejected');
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('Tolak', style: TextStyle(color: Colors.redAccent)),
+                ),
+                ElevatedButton(
+                  onPressed: () async {
+                    await _soundService.stopCallRingtone();
+                    await _chatService.updateCallStatus(callId, 'accepted');
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (!mounted) return;
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => CallScreen(
+                          peerUid: callerUid,
+                          peerName: 'Penelepon tau',
+                          peerPin: '',
+                          isVideo: isVideo,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('Jawab'),
+                ),
+              ],
+            ),
           );
+          break;
         }
-        _loadContacts();
       }
     });
   }
 
-  Future<void> _initHome() async {
-    final profile = await AuthService.getProfile();
-    final pin = profile['pin'] ?? '---------';
-    await FirebaseChatService.instance.startForMyPin(pin);
-
-    if (!mounted) return;
-    setState(() {
-      _myName = profile['name'] ?? 'BBM User';
-      _myEmail = profile['email'] ?? '-';
-      _myPin = pin;
-      _statusMsg = profile['statusMsg'] ?? 'Available - BBM Classic';
-      _connected = FirebaseChatService.instance.isConnected;
-    });
-    await _loadContacts();
-  }
-
-  Future<void> _loadContacts() async {
-    final data = await LocalDb.instance.getContacts();
-    if (mounted) {
-      setState(() => _contacts = data);
+  Future<void> _loadProfile() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null) return;
+    final snap = await FirebaseDatabase.instance.ref('users/$uid').get();
+    if (snap.exists && snap.value != null && mounted) {
+      final data = Map<dynamic, dynamic>.from(snap.value as Map);
+      setState(() {
+        _myName = (data['name'] ?? _authService.currentUser?.email ?? 'Pengguna tau').toString();
+        _myPin = (data['pin'] ?? 'TAU000001').toString();
+        _myStatus = (data['statusMessage'] ?? 'Aktif di tau').toString();
+        _myPhotoBase64 = (data['photoBase64'] ?? '').toString();
+      });
     }
   }
 
-  Future<void> _showAddContactDialog() async {
-    final pinCtrl = TextEditingController();
-    final nameCtrl = TextEditingController();
+  Future<void> _pickAndSavePhoto(ImageSource source) async {
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 640,
+        maxHeight: 640,
+        imageQuality: 75,
+      );
+      if (picked == null) return;
+      final bytes = await File(picked.path).readAsBytes();
+      final b64 = base64Encode(bytes);
+      await _chatService.updateProfilePhoto(b64);
+      if (!mounted) return;
+      setState(() => _myPhotoBase64 = b64);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto profil berhasil diperbarui.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengganti foto: $e')),
+      );
+    }
+  }
 
-    await showDialog(
+  void _showChangePhotoSheet() {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0098DA)),
+              title: const Text('Pilih dari Galeri'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndSavePhoto(ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFFF27624)),
+              title: const Text('Ambil Foto Kamera'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndSavePhoto(ImageSource.camera);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAvatarWidget({required String name, required String photoBase64, double radius = 20}) {
+    if (photoBase64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(photoBase64);
+        return CircleAvatar(
+          radius: radius,
+          backgroundImage: MemoryImage(bytes),
+        );
+      } catch (_) {}
+    }
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFF0098DA),
+      child: Text(
+        name.isNotEmpty ? name[0].toUpperCase() : 'T',
+        style: TextStyle(fontSize: radius * 0.75, fontWeight: FontWeight.bold, color: Colors.white),
+      ),
+    );
+  }
+
+  void _showAddContactDialog() {
+    final pinCtrl = TextEditingController();
+    showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E232B),
-        title: const Text(
-          'Invite PIN (9 Karakter)',
-          style: TextStyle(color: Colors.white),
+        title: const Text('Tambah Kontak via PIN'),
+        content: TextField(
+          controller: pinCtrl,
+          textCapitalization: TextCapitalization.characters,
+          maxLength: 9,
+          decoration: const InputDecoration(
+            hintText: 'Masukkan PIN di profil akun',
+            border: OutlineInputBorder(),
+          ),
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final pin = pinCtrl.text.trim();
+              if (pin.isEmpty) return;
+              Navigator.pop(ctx);
+              try {
+                await _chatService.addContactByPin(pin);
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Kontak berhasil ditambahkan.')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(e.toString())),
+                );
+              }
+            },
+            child: const Text('Tambah'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showCreateGroupDialog() {
+    final nameCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Buat Grup Baru'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
-              controller: pinCtrl,
-              maxLength: 9,
-              textCapitalization: TextCapitalization.characters,
-              style: const TextStyle(color: Colors.white),
+              controller: nameCtrl,
               decoration: const InputDecoration(
-                labelText: 'PIN Teman (9 karakter)',
-                labelStyle: TextStyle(color: Colors.white70),
-                hintText: 'Contoh: 8F2K9M4LP',
-                hintStyle: TextStyle(color: Colors.white38),
+                labelText: 'Nama Grup',
+                border: OutlineInputBorder(),
               ),
             ),
+            const SizedBox(height: 10),
             TextField(
-              controller: nameCtrl,
-              style: const TextStyle(color: Colors.white),
+              controller: descCtrl,
               decoration: const InputDecoration(
-                labelText: 'Nama Kontak (opsional)',
-                labelStyle: TextStyle(color: Colors.white70),
-                hintText: 'Kosongkan untuk cek otomatis',
-                hintStyle: TextStyle(color: Colors.white38),
+                labelText: 'Deskripsi Singkat',
+                border: OutlineInputBorder(),
               ),
             ),
           ],
@@ -118,35 +266,20 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal', style: TextStyle(color: Colors.white70)),
+            child: const Text('Batal'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0098DA),
-              foregroundColor: Colors.white,
-            ),
             onPressed: () async {
-              final targetPin = pinCtrl.text.trim().toUpperCase();
-              if (!PinService.isValidPin(targetPin)) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('PIN harus 9 karakter huruf/angka')),
-                );
-                return;
-              }
-              final customName = nameCtrl.text.trim();
-              final remoteName = customName.isEmpty
-                  ? await AuthService.lookupContactNameByPin(targetPin)
-                  : null;
-              final displayName = customName.isNotEmpty
-                  ? customName
-                  : (remoteName ?? 'PIN $targetPin');
-
-              await LocalDb.instance.upsertContact(
-                pin: targetPin,
-                name: displayName,
+              if (nameCtrl.text.trim().isEmpty) return;
+              Navigator.pop(ctx);
+              await _chatService.createGroup(
+                name: nameCtrl.text.trim(),
+                description: descCtrl.text.trim(),
               );
-              if (ctx.mounted) Navigator.pop(ctx);
-              _loadContacts();
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Grup baru berhasil dibuat.')),
+              );
             },
             child: const Text('Simpan'),
           ),
@@ -155,379 +288,645 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _openBarcodeMode() async {
-    final added = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => PinBarcodeScreen(
-          myPin: _myPin,
-          myName: _myName,
-        ),
-      ),
-    );
-    if (added == true) {
-      _loadContacts();
-    }
-  }
-
-  Future<void> _editStatusMessage() async {
-    final ctrl = TextEditingController(text: _statusMsg);
-    await showDialog(
+  void _showPostStatusDialog() {
+    final statusCtrl = TextEditingController(text: _myStatus);
+    String selectedMood = 'Online';
+    showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E232B),
-        title: const Text('Personal Message', style: TextStyle(color: Colors.white)),
-        content: TextField(
-          controller: ctrl,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
-            hintText: 'Tulis status BBM Anda...',
-            hintStyle: TextStyle(color: Colors.white38),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal', style: TextStyle(color: Colors.white70)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF0098DA),
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () async {
-              await AuthService.updateStatusMsg(ctrl.text);
-              if (ctx.mounted) Navigator.pop(ctx);
-              _initHome();
-            },
-            child: const Text('Simpan'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildClassicHeader() {
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0xFF2B313C), Color(0xFF1A1E24)],
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-        ),
-        border: Border(bottom: BorderSide(color: Color(0xFF3E4654))),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: const Color(0xFF14171C),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: _connected ? Colors.lightGreenAccent : Colors.orangeAccent,
-                width: 1.5,
-              ),
-            ),
-            child: Image.asset('assets/icon/app_icon.png'),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        _myName,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 16,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: _connected
-                            ? Colors.green.withValues(alpha: 0.25)
-                            : Colors.orange.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        _connected ? 'ONLINE' : 'SYNC',
-                        style: TextStyle(
-                          color: _connected ? Colors.lightGreenAccent : Colors.orangeAccent,
-                          fontSize: 10,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                GestureDetector(
-                  onTap: _editStatusMessage,
-                  child: Text(
-                    _statusMsg,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Text(
-                      'PIN: $_myPin',
-                      style: const TextStyle(
-                        color: Colors.lightBlueAccent,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    InkWell(
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: _myPin));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('PIN disalin')),
-                        );
-                      },
-                      child: const Icon(Icons.copy, size: 15, color: Colors.white70),
-                    ),
-                    const SizedBox(width: 10),
-                    InkWell(
-                      onTap: _openBarcodeMode,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0098DA),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.qr_code_2, size: 14, color: Colors.white),
-                            SizedBox(width: 4),
-                            Text(
-                              'BARCODE',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildChatsAndContactsList() {
-    if (_contacts.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: const Text('Perbarui Status tau'),
+          content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.people_outline, size: 48, color: Colors.white38),
-              const SizedBox(height: 10),
-              const Text(
-                'Belum ada kontak BBM.',
-                style: TextStyle(color: Colors.white70, fontSize: 15),
+              TextField(
+                controller: statusCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  hintText: 'Tulis status terbaru Anda...',
+                  border: OutlineInputBorder(),
+                ),
               ),
-              const SizedBox(height: 6),
-              const Text(
-                'Tekan tombol + untuk menambah PIN 9 karakter atau buka BARCODE untuk scan/tampilkan kode PIN.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.white54, fontSize: 12),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                value: selectedMood,
+                decoration: const InputDecoration(
+                  labelText: 'Mode Status',
+                  border: OutlineInputBorder(),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'Online', child: Text('Online')),
+                  DropdownMenuItem(value: 'Sibuk', child: Text('Sibuk')),
+                  DropdownMenuItem(value: 'Di Lapangan', child: Text('Di Lapangan')),
+                  DropdownMenuItem(value: 'Santai', child: Text('Santai')),
+                ],
+                onChanged: (val) {
+                  if (val != null) setModalState(() => selectedMood = val);
+                },
               ),
             ],
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                final text = statusCtrl.text.trim();
+                if (text.isEmpty) return;
+                Navigator.pop(ctx);
+                await _chatService.postStatus(
+                  authorName: _myName,
+                  authorPin: _myPin,
+                  content: text,
+                  mood: selectedMood,
+                );
+                if (!mounted) return;
+                setState(() => _myStatus = text);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Status berhasil dipublikasikan.')),
+                );
+              },
+              child: const Text('Kirim'),
+            ),
+          ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
-    return ListView.separated(
-      itemCount: _contacts.length,
-      separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFF282E38)),
-      itemBuilder: (context, index) {
-        final contact = _contacts[index];
-        final pin = contact['pin'].toString();
-        final name = contact['name'].toString();
-        final statusMsg = (contact['status_msg'] ?? '').toString();
-
-        return ListTile(
-          tileColor: const Color(0xFF181C22),
-          leading: CircleAvatar(
-            backgroundColor: const Color(0xFF0098DA),
-            child: Text(
-              name.isNotEmpty ? name[0].toUpperCase() : '?',
-              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-            ),
-          ),
-          title: Text(
-            name,
-            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-          ),
-          subtitle: Text(
-            statusMsg.isNotEmpty ? statusMsg : 'PIN: $pin',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white60, fontSize: 12),
-          ),
-          trailing: Text(
-            pin,
-            style: const TextStyle(
-              fontSize: 11,
-              color: Colors.lightBlueAccent,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          onTap: () async {
-            await Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => ChatScreen(
-                  peerPin: pin,
-                  peerName: name,
-                ),
-              ),
+  Widget _buildChatTab() {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _chatService.streamContacts(),
+      builder: (context, snapshot) {
+        final contacts = snapshot.data ?? [];
+        if (contacts.isEmpty) {
+          return const Center(
+            child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN atau QR.'),
+          );
+        }
+        return ListView.separated(
+          itemCount: contacts.length,
+          separatorBuilder: (_, __) => const Divider(height: 1),
+          itemBuilder: (context, index) {
+            final c = contacts[index];
+            final name = (c['name'] ?? 'Kontak').toString();
+            final pin = (c['pin'] ?? '').toString();
+            final peerUid = (c['uid'] ?? '').toString();
+            final photoB64 = (c['photoBase64'] ?? '').toString();
+            final sub = (c['statusMessage'] ?? 'PIN: $pin').toString();
+            return ListTile(
+              leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 22),
+              title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text('$sub  •  PIN: $pin', maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ChatScreen(
+                      peerUid: peerUid,
+                      peerName: name,
+                      peerPin: pin,
+                    ),
+                  ),
+                );
+              },
             );
-            _loadContacts();
           },
         );
       },
     );
   }
 
-  Widget _buildProfileTab() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Container(
-          padding: const EdgeInsets.all(16),
+  Widget _buildGroupTab() {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _chatService.streamGroups(),
+      builder: (context, snapshot) {
+        final groups = snapshot.data ?? [];
+        if (groups.isEmpty) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text('Belum ada grup aktif di tau.'),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  onPressed: _showCreateGroupDialog,
+                  icon: const Icon(Icons.group_add_rounded),
+                  label: const Text('Buat Grup'),
+                ),
+              ],
+            ),
+          );
+        }
+        return ListView.separated(
+          itemCount: groups.length,
+          separatorBuilder: (_, __) => const Divider(height: 1),
+          itemBuilder: (context, index) {
+            final g = groups[index];
+            final gId = (g['id'] ?? '').toString();
+            final gName = (g['name'] ?? 'Grup tau').toString();
+            final lastMsg = (g['lastMessage'] ?? 'Belum ada pesan').toString();
+            return ListTile(
+              leading: const CircleAvatar(
+                backgroundColor: Color(0xFFF27624),
+                child: Icon(Icons.groups_2_rounded, color: Colors.white),
+              ),
+              title: Text(gName, style: const TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: Text(lastMsg, maxLines: 1, overflow: TextOverflow.ellipsis),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GroupChatScreen(
+                      groupId: gId,
+                      groupName: gName,
+                      myName: _myName,
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
+    );
+  }
+
+
+  void _showManageServerNoticeDialog(Map<String, dynamic>? current) {
+    final badgeCtrl = TextEditingController(text: (current?['badge'] ?? 'SERVER').toString());
+    final titleCtrl = TextEditingController(text: (current?['title'] ?? '').toString());
+    final msgCtrl = TextEditingController(text: (current?['message'] ?? '').toString());
+    bool isActive = current?['active'] == true ? true : true;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Kelola Pemberitahuan Server'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: badgeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Badge (misal: SERVER / INFO)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Judul Pemberitahuan',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: msgCtrl,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    labelText: 'Isi Pemberitahuan',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tampilkan ke Semua Pengguna'),
+                  value: isActive,
+                  onChanged: (v) => setDialogState(() => isActive = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (titleCtrl.text.trim().isEmpty || msgCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx);
+                await _chatService.updateServerNotice(
+                  badge: badgeCtrl.text,
+                  title: titleCtrl.text,
+                  message: msgCtrl.text,
+                  active: isActive,
+                );
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Pemberitahuan server diperbarui.')),
+                );
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildServerNoticeBanner(bool isDark) {
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: _chatService.streamServerNotice(),
+      builder: (context, snapshot) {
+        final notice = snapshot.data;
+        if (notice == null) return const SizedBox.shrink();
+        final badge = (notice['badge'] ?? 'SERVER').toString();
+        final title = (notice['title'] ?? 'Pemberitahuan Server').toString();
+        final message = (notice['message'] ?? '').toString();
+        final updatedAt = (notice['updatedAt'] ?? '').toString();
+
+        return Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: const Color(0xFF1E232B),
+            color: isDark ? const Color(0xFF1E293B) : const Color(0xFFEFF6FF),
             borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: const Color(0xFF343B46)),
+            border: Border.all(color: const Color(0xFF0098DA), width: 1.2),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text('PROFIL AKUN', style: TextStyle(color: Colors.white54, fontSize: 11)),
-              const SizedBox(height: 8),
-              Text('Nama: $_myName', style: const TextStyle(color: Colors.white, fontSize: 15)),
-              const SizedBox(height: 4),
-              Text('Email: $_myEmail', style: const TextStyle(color: Colors.white70, fontSize: 14)),
-              const SizedBox(height: 4),
-              Text(
-                'PIN 9 Karakter: $_myPin',
-                style: const TextStyle(
-                  color: Colors.lightBlueAccent,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
-                ),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF27624),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      badge,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                    ),
+                  ),
+                  IconButton(
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    icon: const Icon(Icons.edit_notifications_rounded, size: 18, color: Color(0xFF0098DA)),
+                    tooltip: 'Edit Pemberitahuan Server',
+                    onPressed: () => _showManageServerNoticeDialog(notice),
+                  ),
+                ],
               ),
+              if (message.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(message, style: const TextStyle(fontSize: 13)),
+              ],
+              if (updatedAt.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Diperbarui: $updatedAt',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: isDark ? Colors.white60 : Colors.black54,
+                  ),
+                ),
+              ],
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        ElevatedButton.icon(
-          onPressed: _openBarcodeMode,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: const Color(0xFF0098DA),
-            foregroundColor: Colors.white,
-            padding: const EdgeInsets.symmetric(vertical: 12),
+        );
+      },
+    );
+  }
+
+  Widget _buildStatusTab() {
+    final isDark = appThemeService.isDarkMode;
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _chatService.streamStatuses(),
+      builder: (context, snapshot) {
+        final statuses = snapshot.data ?? [];
+        return ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            _buildServerNoticeBanner(isDark),
+            Card(
+              child: ListTile(
+                leading: _buildAvatarWidget(name: _myName, photoBase64: _myPhotoBase64, radius: 22),
+                title: Text(_myName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(_myStatus),
+                trailing: TextButton(
+                  onPressed: _showPostStatusDialog,
+                  child: const Text('Update'),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            if (statuses.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(child: Text('Belum ada pembaruan status terbaru.')),
+              )
+            else
+              ...statuses.map((st) {
+                final author = (st['authorName'] ?? 'Pengguna tau').toString();
+                final pin = (st['authorPin'] ?? '').toString();
+                final mood = (st['mood'] ?? 'Online').toString();
+                final content = (st['content'] ?? '').toString();
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    title: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(author, style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Text(
+                          mood,
+                          style: const TextStyle(fontSize: 12, color: Color(0xFFF27624), fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 4),
+                        Text(content),
+                        if (pin.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text('PIN: $pin', style: const TextStyle(fontSize: 11)),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildContactsTab() {
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: _chatService.streamContacts(),
+      builder: (context, snapshot) {
+        final contacts = snapshot.data ?? [];
+        return Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: _showAddContactDialog,
+                      icon: const Icon(Icons.person_add_alt_1_rounded),
+                      label: const Text('Tambah via PIN'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => PinBarcodeScreen(pin: _myPin, displayName: _myName),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.qr_code_2_rounded),
+                    label: const Text('Barcode/QR'),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: contacts.isEmpty
+                  ? const Center(child: Text('Daftar kontak masih kosong.'))
+                  : ListView.separated(
+                      itemCount: contacts.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final c = contacts[index];
+                        final name = (c['name'] ?? 'Kontak').toString();
+                        final pin = (c['pin'] ?? '').toString();
+                        final peerUid = (c['uid'] ?? '').toString();
+                        final photoB64 = (c['photoBase64'] ?? '').toString();
+                        return ListTile(
+                          leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 20),
+                          title: Text(name),
+                          subtitle: Text('PIN: $pin'),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.chat_bubble_rounded),
+                            onPressed: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => ChatScreen(
+                                    peerUid: peerUid,
+                                    peerName: name,
+                                    peerPin: pin,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildMeTab() {
+    final isDark = appThemeService.isDarkMode;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              children: [
+                Stack(
+                  alignment: Alignment.bottomRight,
+                  children: [
+                    _buildAvatarWidget(name: _myName, photoBase64: _myPhotoBase64, radius: 46),
+                    CircleAvatar(
+                      radius: 16,
+                      backgroundColor: const Color(0xFFF27624),
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        icon: const Icon(Icons.camera_alt_rounded, size: 16, color: Colors.white),
+                        onPressed: _showChangePhotoSheet,
+                        tooltip: 'Ganti Foto',
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextButton.icon(
+                  onPressed: _showChangePhotoSheet,
+                  icon: const Icon(Icons.image_rounded),
+                  label: const Text('Ganti Foto Profil'),
+                ),
+                Text(_myName, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 4),
+                Text('PIN tau: $_myPin', style: const TextStyle(color: Color(0xFF0098DA), fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                Text(_myStatus),
+                const SizedBox(height: 16),
+                Container(
+                  color: Colors.white,
+                  padding: const EdgeInsets.all(8),
+                  child: QrImageView(
+                    data: 'TAU_PIN:$_myPin',
+                    size: 150,
+                  ),
+                ),
+              ],
+            ),
           ),
-          icon: const Icon(Icons.qr_code_2),
-          label: const Text('Mode Barcode / QR PIN'),
         ),
         const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: () async {
-            await AuthService.logout();
-            if (!mounted) return;
-            Navigator.pushReplacement(
-              context,
-              MaterialPageRoute(builder: (_) => const AuthScreen()),
-            );
-          },
-          style: OutlinedButton.styleFrom(
-            foregroundColor: Colors.redAccent,
-            side: const BorderSide(color: Colors.redAccent),
-            padding: const EdgeInsets.symmetric(vertical: 12),
+        Card(
+          child: SwitchListTile(
+            secondary: Icon(
+              isDark ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+              color: const Color(0xFF0098DA),
+            ),
+            title: const Text('Mode Gelap / Mode Putih'),
+            subtitle: Text(isDark ? 'Sedang aktif: Mode Gelap' : 'Sedang aktif: Mode Putih'),
+            value: isDark,
+            onChanged: (val) => appThemeService.setDarkMode(val),
           ),
-          icon: const Icon(Icons.logout),
-          label: const Text('Keluar / Ganti Akun'),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.campaign_rounded, color: Color(0xFFF27624)),
+            title: const Text('Pemberitahuan Server'),
+            subtitle: const Text('Atur info global yang tampil di semua aplikasi'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _showManageServerNoticeDialog(null),
+          ),
+        ),
+        const SizedBox(height: 16),
+        ElevatedButton.icon(
+          onPressed: () async {
+            await _authService.signOut();
+          },
+          icon: const Icon(Icons.logout_rounded),
+          label: const Text('Keluar Akun'),
         ),
       ],
     );
   }
 
   @override
+  void dispose() {
+    _callSub?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final isDark = appThemeService.isDarkMode;
+    final tabs = [
+      _buildChatTab(),
+      _buildGroupTab(),
+      _buildStatusTab(),
+      _buildContactsTab(),
+      _buildMeTab(),
+    ];
+
+    final titles = ['tau — Chat', 'tau — Group', 'tau — Status', 'tau — Kontak', 'tau — Me'];
+
     return Scaffold(
-      backgroundColor: const Color(0xFF14171C),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF101318),
-        foregroundColor: Colors.white,
-        title: Row(
-          children: [
-            Image.asset('assets/icon/app_icon.png', width: 26, height: 26),
-            const SizedBox(width: 8),
-            const Text('BBM', style: TextStyle(fontWeight: FontWeight.bold)),
-          ],
-        ),
+        title: Text(titles[_selectedIndex]),
         actions: [
           IconButton(
-            tooltip: 'Barcode PIN',
-            icon: const Icon(Icons.qr_code_2, color: Colors.lightBlueAccent),
-            onPressed: _openBarcodeMode,
+            icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
+            tooltip: isDark ? 'Ganti ke Mode Putih' : 'Ganti ke Mode Gelap',
+            onPressed: () => appThemeService.toggleTheme(),
           ),
-          IconButton(
-            tooltip: 'Tambah Kontak PIN',
-            icon: const Icon(Icons.person_add, color: Colors.white),
-            onPressed: _showAddContactDialog,
-          ),
+          if (_selectedIndex == 0 || _selectedIndex == 3)
+            IconButton(
+              icon: const Icon(Icons.person_add_alt_1_rounded),
+              tooltip: 'Tambah Kontak',
+              onPressed: _showAddContactDialog,
+            ),
+          if (_selectedIndex == 1)
+            IconButton(
+              icon: const Icon(Icons.group_add_rounded),
+              tooltip: 'Buat Grup',
+              onPressed: _showCreateGroupDialog,
+            ),
+          if (_selectedIndex == 2)
+            IconButton(
+              icon: const Icon(Icons.edit_note_rounded),
+              tooltip: 'Update Status',
+              onPressed: _showPostStatusDialog,
+            ),
+          if (_selectedIndex == 4)
+            IconButton(
+              icon: const Icon(Icons.camera_alt_rounded),
+              tooltip: 'Ganti Foto',
+              onPressed: _showChangePhotoSheet,
+            ),
         ],
       ),
-      body: Column(
-        children: [
-          _buildClassicHeader(),
-          Expanded(
-            child: _selectedTab == 2 ? _buildProfileTab() : _buildChatsAndContactsList(),
-          ),
-        ],
-      ),
+      body: tabs[_selectedIndex],
       bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedTab,
-        backgroundColor: const Color(0xFF101318),
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: isDark ? const Color(0xFF161C24) : Colors.white,
         selectedItemColor: const Color(0xFF0098DA),
-        unselectedItemColor: Colors.white54,
-        onTap: (idx) => setState(() => _selectedTab = idx),
+        unselectedItemColor: isDark ? Colors.white60 : Colors.black54,
+        selectedFontSize: 12,
+        unselectedFontSize: 11,
+        iconSize: 24,
+        currentIndex: _selectedIndex,
+        onTap: (idx) => setState(() => _selectedIndex = idx),
         items: const [
-          BottomNavigationBarItem(icon: Icon(Icons.chat_bubble), label: 'Chats'),
-          BottomNavigationBarItem(icon: Icon(Icons.contacts), label: 'Contacts'),
-          BottomNavigationBarItem(icon: Icon(Icons.account_circle), label: 'Me'),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.chat_bubble_outline_rounded),
+            activeIcon: Icon(Icons.chat_bubble_rounded),
+            label: 'Chat',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.groups_2_outlined),
+            activeIcon: Icon(Icons.groups_2_rounded),
+            label: 'Group',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.radio_button_checked_rounded),
+            activeIcon: Icon(Icons.track_changes_rounded),
+            label: 'Status',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.contacts_outlined),
+            activeIcon: Icon(Icons.contacts_rounded),
+            label: 'Kontak',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.account_circle_outlined),
+            activeIcon: Icon(Icons.account_circle_rounded),
+            label: 'Me',
+          ),
         ],
       ),
     );

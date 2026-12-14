@@ -1,174 +1,310 @@
-import 'dart:async';
-import 'dart:math';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
-import 'package:vibration/vibration.dart';
-import '../db/local_db.dart';
-import 'pin_service.dart';
 
 class FirebaseChatService {
-  FirebaseChatService._();
-  static final FirebaseChatService instance = FirebaseChatService._();
+  final FirebaseDatabase _db = FirebaseDatabase.instance;
+  final FirebaseAuth _auth = FirebaseAuth.instance;
 
-  final DatabaseReference _db = FirebaseDatabase.instance.ref();
+  String get currentUid => _auth.currentUser?.uid ?? '';
+  String get currentEmail => _auth.currentUser?.email ?? '';
 
-  StreamSubscription<DatabaseEvent>? _inboxSub;
-  StreamSubscription<DatabaseEvent>? _outboxStatusSub;
-  String? _listeningPin;
-  bool _isReady = false;
+  DatabaseReference get _usersRef => _db.ref('users');
+  DatabaseReference get _contactsRef => _db.ref('contacts/$currentUid');
+  DatabaseReference get _chatsRef => _db.ref('chats');
+  DatabaseReference get _groupsRef => _db.ref('groups');
+  DatabaseReference get _groupMessagesRef => _db.ref('group_messages');
+  DatabaseReference get _statusesRef => _db.ref('statuses');
+  DatabaseReference get _callsRef => _db.ref('calls');
 
-  final StreamController<Map<String, dynamic>> _messageCtrl =
-      StreamController<Map<String, dynamic>>.broadcast();
-  final StreamController<Map<String, dynamic>> _statusCtrl =
-      StreamController<Map<String, dynamic>>.broadcast();
-  final StreamController<bool> _connectionCtrl =
-      StreamController<bool>.broadcast();
+  String buildChatId(String uidA, String uidB) {
+    final sorted = [uidA, uidB]..sort();
+    return '${sorted[0]}_${sorted[1]}';
+  }
 
-  Stream<Map<String, dynamic>> get onMessage => _messageCtrl.stream;
-  Stream<Map<String, dynamic>> get onStatusUpdate => _statusCtrl.stream;
-  Stream<bool> get onConnectionChanged => _connectionCtrl.stream;
+  Future<Map<String, dynamic>?> findUserByPin(String pin) async {
+    final cleanPin = pin.trim().toUpperCase();
+    final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
+    if (!snap.exists || snap.value == null) return null;
+    final raw = Map<dynamic, dynamic>.from(snap.value as Map);
+    final firstEntry = raw.entries.first;
+    final data = Map<String, dynamic>.from(firstEntry.value as Map);
+    data['uid'] = firstEntry.key.toString();
+    return data;
+  }
 
-  bool get isConnected => _isReady;
-
-  Future<void> startForMyPin([String? explicitPin]) async {
-    final myPin = (explicitPin != null && PinService.isValidPin(explicitPin))
-        ? explicitPin.trim().toUpperCase()
-        : await PinService.getOrCreateMyPin();
-
-    if (_listeningPin == myPin && _isReady) return;
-
-    await _inboxSub?.cancel();
-    await _outboxStatusSub?.cancel();
-    _listeningPin = myPin;
-
-    // Pantau status koneksi Realtime Database Firebase
-    _db.child('.info/connected').onValue.listen((event) {
-      final connected = event.snapshot.value == true;
-      _isReady = connected;
-      _connectionCtrl.add(connected);
+  Future<void> addContactByPin(String pin) async {
+    if (currentUid.isEmpty) return;
+    final target = await findUserByPin(pin);
+    if (target == null) {
+      throw Exception('PIN tidak ditemukan.');
+    }
+    final targetUid = target['uid'].toString();
+    if (targetUid == currentUid) {
+      throw Exception('Tidak dapat menambahkan PIN sendiri.');
+    }
+    await _contactsRef.child(targetUid).set({
+      'uid': targetUid,
+      'pin': target['pin'] ?? pin.toUpperCase(),
+      'name': target['name'] ?? 'Pengguna tau',
+      'statusMessage': target['statusMessage'] ?? 'Tersedia di tau',
+      'photoBase64': target['photoBase64'] ?? '',
+      'addedAt': ServerValue.timestamp,
     });
+  }
 
-    // 1. Dengarkan pesan masuk ke inbox PIN saya: /inbox/{myPin}/{msgId}
-    _inboxSub = _db.child('inbox/$myPin').onChildAdded.listen((event) async {
-      if (!event.snapshot.exists || event.snapshot.value is! Map) return;
-      final map = Map<String, dynamic>.from(event.snapshot.value as Map);
-
-      final msgId = (map['id'] ?? event.snapshot.key ?? _generateMsgId()).toString();
-      final fromPin = (map['fromPin'] ?? '').toString().trim().toUpperCase();
-      final toPin = (map['toPin'] ?? myPin).toString().trim().toUpperCase();
-      final msgType = (map['msgType'] ?? 'text').toString();
-      final content = (map['content'] ?? '').toString();
-      final createdAt = map['createdAt'] is int
-          ? map['createdAt'] as int
-          : DateTime.now().millisecondsSinceEpoch;
-
-      if (fromPin.isEmpty) return;
-
-      await LocalDb.instance.insertMessage(
-        id: msgId,
-        peerPin: fromPin,
-        isMe: false,
-        msgType: msgType,
-        content: content,
-        status: 'delivered',
-        createdAt: createdAt,
-      );
-
-      // Balas status 'delivered' (D) ke jalur outbox pengirim
-      try {
-        await _db.child('outbox/$fromPin/$msgId/status').set('delivered');
-      } catch (_) {}
-
-      if (msgType == 'ping' || content.trim() == 'PING!!!') {
-        final hasVibrator = await Vibration.hasVibrator();
-        if (hasVibrator == true) {
-          Vibration.vibrate(pattern: [0, 350, 120, 350, 120, 500]);
-        }
-      }
-
-      _messageCtrl.add({
-        'id': msgId,
-        'peerPin': fromPin,
-        'toPin': toPin,
-        'msgType': msgType,
-        'content': content,
-      });
+  Future<void> updateProfilePhoto(String photoBase64) async {
+    if (currentUid.isEmpty) return;
+    await _usersRef.child(currentUid).update({
+      'photoBase64': photoBase64,
     });
+  }
 
-    // 2. Dengarkan perubahan status 'D' / 'R' pada pesan yang saya kirim: /outbox/{myPin}/{msgId}
-    _outboxStatusSub = _db.child('outbox/$myPin').onChildChanged.listen((event) async {
-      if (!event.snapshot.exists || event.snapshot.value is! Map) return;
-      final map = Map<String, dynamic>.from(event.snapshot.value as Map);
-      final msgId = (map['id'] ?? event.snapshot.key ?? '').toString();
-      final status = (map['status'] ?? '').toString().toLowerCase();
-      if (msgId.isEmpty || status.isEmpty) return;
-
-      await LocalDb.instance.updateMessageStatus(msgId, status);
-      _statusCtrl.add({
-        'messageId': msgId,
-        'status': status,
-      });
+  Stream<List<Map<String, dynamic>>> streamContacts() {
+    if (currentUid.isEmpty) return const Stream.empty();
+    return _contactsRef.onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      return raw.entries.map((e) {
+        final item = Map<String, dynamic>.from(e.value as Map);
+        item['uid'] = e.key.toString();
+        return item;
+      }).toList();
     });
   }
 
   Future<void> sendMessage({
-    required String toPin,
+    required String peerUid,
+    required String text,
+    bool isPing = false,
+    String? audioBase64,
+    int? audioDurationSec,
+  }) async {
+    if (currentUid.isEmpty) return;
+    final chatId = buildChatId(currentUid, peerUid);
+    final msgRef = _chatsRef.child(chatId).child('messages').push();
+    final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
+    final bodyText = isPing
+        ? 'PING!!!'
+        : (isVoice ? 'Pesan suara (${audioDurationSec ?? 1}s)' : text.trim());
+
+    await msgRef.set({
+      'senderUid': currentUid,
+      'receiverUid': peerUid,
+      'type': isVoice ? 'voice' : (isPing ? 'ping' : 'text'),
+      'text': bodyText,
+      'audioBase64': audioBase64 ?? '',
+      'audioDurationSec': audioDurationSec ?? 0,
+      'isPing': isPing,
+      'status': 'D',
+      'timestamp': ServerValue.timestamp,
+    });
+    await _chatsRef.child(chatId).child('meta').set({
+      'lastMessage': bodyText,
+      'lastSenderUid': currentUid,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamMessages(String peerUid) {
+    if (currentUid.isEmpty) return const Stream.empty();
+    final chatId = buildChatId(currentUid, peerUid);
+    return _chatsRef.child(chatId).child('messages').onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final list = raw.entries.map((e) {
+        final item = Map<String, dynamic>.from(e.value as Map);
+        item['id'] = e.key.toString();
+        return item;
+      }).toList();
+      list.sort((a, b) {
+        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+        return ta.compareTo(tb);
+      });
+      return list;
+    });
+  }
+
+  Future<void> markMessageRead(String peerUid, String messageId) async {
+    if (currentUid.isEmpty) return;
+    final chatId = buildChatId(currentUid, peerUid);
+    await _chatsRef.child(chatId).child('messages').child(messageId).update({
+      'status': 'R',
+    });
+  }
+
+  // --- CALL SIGNALING (VOICE CALL & VIDEO CALL) ---
+  Future<String> startCall({
+    required String peerUid,
+    required String peerName,
+    required String callType, // 'audio' atau 'video'
+  }) async {
+    final callId = buildChatId(currentUid, peerUid);
+    await _callsRef.child(callId).set({
+      'callId': callId,
+      'callerUid': currentUid,
+      'calleeUid': peerUid,
+      'peerName': peerName,
+      'callType': callType,
+      'status': 'calling',
+      'updatedAt': ServerValue.timestamp,
+    });
+    return callId;
+  }
+
+  Future<void> updateCallStatus(String callId, String status) async {
+    await _callsRef.child(callId).update({
+      'status': status,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  DatabaseReference callRef(String callId) => _callsRef.child(callId);
+
+  // --- FITUR GROUP ---
+  Future<void> createGroup({
+    required String name,
+    required String description,
+    List<String> memberUids = const [],
+  }) async {
+    if (currentUid.isEmpty) return;
+    final groupRef = _groupsRef.push();
+    final membersMap = <String, bool>{currentUid: true};
+    for (final uid in memberUids) {
+      if (uid.isNotEmpty) membersMap[uid] = true;
+    }
+    await groupRef.set({
+      'name': name.trim(),
+      'description': description.trim().isEmpty ? 'Grup diskusi tau' : description.trim(),
+      'ownerUid': currentUid,
+      'members': membersMap,
+      'lastMessage': 'Grup dibuat',
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamGroups() {
+    return _groupsRef.onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      return raw.entries.map((e) {
+        final item = Map<String, dynamic>.from(e.value as Map);
+        item['id'] = e.key.toString();
+        return item;
+      }).toList();
+    });
+  }
+
+  Future<void> sendGroupMessage({
+    required String groupId,
+    required String senderName,
+    required String text,
+    bool isPing = false,
+  }) async {
+    if (currentUid.isEmpty) return;
+    final body = isPing ? 'PING!!!' : text.trim();
+    final msgRef = _groupMessagesRef.child(groupId).push();
+    await msgRef.set({
+      'senderUid': currentUid,
+      'senderName': senderName,
+      'text': body,
+      'isPing': isPing,
+      'status': 'D',
+      'timestamp': ServerValue.timestamp,
+    });
+    await _groupsRef.child(groupId).update({
+      'lastMessage': '$senderName: $body',
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
+    return _groupMessagesRef.child(groupId).onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final list = raw.entries.map((e) {
+        final item = Map<String, dynamic>.from(e.value as Map);
+        item['id'] = e.key.toString();
+        return item;
+      }).toList();
+      list.sort((a, b) {
+        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+        return ta.compareTo(tb);
+      });
+      return list;
+    });
+  }
+
+  // --- FITUR STATUS ---
+  Future<void> postStatus({
+    required String authorName,
+    required String authorPin,
     required String content,
-    String type = 'text',
+    String mood = 'Online',
   }) async {
-    final cleanToPin = toPin.trim().toUpperCase();
-    final myPin = _listeningPin ?? await PinService.getOrCreateMyPin();
-    final msgId = _generateMsgId();
-    final now = DateTime.now().millisecondsSinceEpoch;
-
-    await LocalDb.instance.insertMessage(
-      id: msgId,
-      peerPin: cleanToPin,
-      isMe: true,
-      msgType: type,
-      content: content,
-      status: 'pending',
-      createdAt: now,
-    );
-
-    final payload = {
-      'id': msgId,
-      'fromPin': myPin,
-      'toPin': cleanToPin,
-      'msgType': type,
-      'content': content,
-      'status': 'sent',
-      'createdAt': now,
-    };
-
-    try {
-      await _db.child('outbox/$myPin/$msgId').set(payload);
-      await _db.child('inbox/$cleanToPin/$msgId').set(payload);
-      await LocalDb.instance.updateMessageStatus(msgId, 'sent');
-      _statusCtrl.add({'messageId': msgId, 'status': 'sent'});
-    } catch (_) {
-      // Tetap tersimpan di SQLite lokal jika sedang tidak ada jaringan
-    }
+    if (currentUid.isEmpty) return;
+    final stRef = _statusesRef.push();
+    await stRef.set({
+      'uid': currentUid,
+      'authorName': authorName,
+      'authorPin': authorPin,
+      'content': content.trim(),
+      'mood': mood,
+      'timestamp': ServerValue.timestamp,
+    });
+    await _usersRef.child(currentUid).update({
+      'statusMessage': content.trim(),
+    });
   }
 
-  Future<void> markMessagesAsRead({
-    required String senderPin,
-    required List<String> messageIds,
-  }) async {
-    final cleanSenderPin = senderPin.trim().toUpperCase();
-    if (cleanSenderPin.isEmpty || messageIds.isEmpty) return;
-
-    for (final msgId in messageIds) {
-      await LocalDb.instance.updateMessageStatus(msgId, 'read');
-      try {
-        await _db.child('outbox/$cleanSenderPin/$msgId/status').set('read');
-      } catch (_) {}
-      _statusCtrl.add({'messageId': msgId, 'status': 'read'});
-    }
+  Stream<List<Map<String, dynamic>>> streamStatuses() {
+    return _statusesRef.onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final list = raw.entries.map((e) {
+        final item = Map<String, dynamic>.from(e.value as Map);
+        item['id'] = e.key.toString();
+        return item;
+      }).toList();
+      list.sort((a, b) {
+        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+        return tb.compareTo(ta);
+      });
+      return list;
+    });
   }
 
-  String _generateMsgId() {
-    final rand = Random();
-    final suffix = rand.nextInt(999999).toString().padLeft(6, '0');
-    return '${DateTime.now().millisecondsSinceEpoch}_$suffix';
+
+  Stream<Map<String, dynamic>?> streamServerNotice() {
+    return _db.ref('server_notice').onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return null;
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final isActive = raw['active'] == true;
+      if (!isActive) return null;
+      return {
+        'active': isActive,
+        'badge': (raw['badge'] ?? 'SERVER').toString(),
+        'title': (raw['title'] ?? 'Pemberitahuan Server').toString(),
+        'message': (raw['message'] ?? '').toString(),
+        'updatedAt': (raw['updatedAt'] ?? '').toString(),
+      };
+    });
+  }
+
+  Future<void> updateServerNotice({
+    required String title,
+    required String message,
+    String badge = 'SERVER',
+    bool active = true,
+  }) async {
+    await _db.ref('server_notice').set({
+      'active': active,
+      'badge': badge.trim().isEmpty ? 'SERVER' : badge.trim(),
+      'title': title.trim(),
+      'message': message.trim(),
+      'updatedAt': DateTime.now().toIso8601String(),
+    });
   }
 }

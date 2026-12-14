@@ -1,15 +1,26 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
-import '../db/local_db.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
+import 'package:vibration/vibration.dart';
 import '../services/firebase_chat_service.dart';
+import '../services/sound_service.dart';
+import 'call_screen.dart';
 
 class ChatScreen extends StatefulWidget {
-  final String peerPin;
+  final String peerUid;
   final String peerName;
+  final String peerPin;
 
   const ChatScreen({
     super.key,
-    required this.peerPin,
+    required this.peerUid,
     required this.peerName,
+    required this.peerPin,
   });
 
   @override
@@ -17,54 +28,37 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  final FirebaseChatService _chatService = FirebaseChatService();
+  final SoundService _soundService = SoundService();
   final TextEditingController _msgCtrl = TextEditingController();
-  List<Map<String, dynamic>> _messages = [];
+  final ScrollController _scrollCtrl = ScrollController();
+  bool _showEmoji = false;
+  int _lastCount = 0;
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _player = AudioPlayer();
 
-  @override
-  void initState() {
-    super.initState();
-    _loadAndMarkRead();
+  bool _isRecording = false;
+  int _recordSec = 0;
+  Timer? _recordTimer;
+  String? _playingMsgId;
+  final Set<String> _notifiedMsgIds = {};
+  bool _initializedStream = false;
 
-    FirebaseChatService.instance.onMessage.listen((msg) {
-      if ((msg['peerPin'] ?? '').toString().toUpperCase() ==
-          widget.peerPin.toUpperCase()) {
-        _loadAndMarkRead();
-      }
-    });
-
-    FirebaseChatService.instance.onStatusUpdate.listen((_) {
-      _loadMessagesOnly();
-    });
-  }
-
-  Future<void> _loadMessagesOnly() async {
-    final rows = await LocalDb.instance.getMessagesByPeer(widget.peerPin);
-    if (mounted) {
-      setState(() => _messages = rows);
-    }
-  }
-
-  Future<void> _loadAndMarkRead() async {
-    final rows = await LocalDb.instance.getMessagesByPeer(widget.peerPin);
-    if (!mounted) return;
-    setState(() => _messages = rows);
-
-    final unreadIds = <String>[];
-    for (final row in rows) {
-      final isMe = (row['is_me'] ?? 0) == 1;
-      final status = (row['status'] ?? '').toString();
-      if (!isMe && status != 'read') {
-        final id = row['id'].toString();
-        unreadIds.add(id);
-      }
+  void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
+    final currentIds = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
+    if (!_initializedStream) {
+      _notifiedMsgIds.addAll(currentIds);
+      _initializedStream = true;
+      return;
     }
 
-    if (unreadIds.isNotEmpty) {
-      await FirebaseChatService.instance.markMessagesAsRead(
-        senderPin: widget.peerPin,
-        messageIds: unreadIds,
-      );
-      await _loadMessagesOnly();
+    for (final m in msgs) {
+      final msgId = (m['id'] ?? '').toString();
+      final senderUid = (m['senderUid'] ?? '').toString();
+      if (msgId.isEmpty || senderUid == myUid || _notifiedMsgIds.contains(msgId)) continue;
+      _notifiedMsgIds.add(msgId);
+      final isPing = m['isPing'] == true;
+      _soundService.playChatNotification(isPing: isPing);
     }
   }
 
@@ -72,161 +66,289 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _msgCtrl.text.trim();
     if (text.isEmpty) return;
     _msgCtrl.clear();
-
-    await FirebaseChatService.instance.sendMessage(
-      toPin: widget.peerPin,
-      content: text,
-      type: 'text',
-    );
-    await _loadMessagesOnly();
+    await _chatService.sendMessage(peerUid: widget.peerUid, text: text);
   }
 
   Future<void> _sendPing() async {
-    await FirebaseChatService.instance.sendMessage(
-      toPin: widget.peerPin,
-      content: 'PING!!!',
-      type: 'ping',
+    if (await Vibration.hasVibrator() ?? false) {
+      Vibration.vibrate(duration: 350);
+    }
+    await _soundService.playChatNotification(isPing: true);
+    await _chatService.sendMessage(
+      peerUid: widget.peerUid,
+      text: 'PING!!!',
+      isPing: true,
     );
-    await _loadMessagesOnly();
   }
 
-  String _formatStatusBadge(String status) {
-    switch (status) {
-      case 'read':
-        return 'R';
-      case 'delivered':
-        return 'D';
-      case 'sent':
-        return '✓';
-      default:
-        return '...';
+  Future<void> _toggleVoiceRecord() async {
+    if (_isRecording) {
+      _recordTimer?.cancel();
+      final path = await _recorder.stop();
+      final duration = _recordSec < 1 ? 1 : _recordSec;
+      setState(() {
+        _isRecording = false;
+        _recordSec = 0;
+      });
+      if (path != null && File(path).existsSync()) {
+        final bytes = await File(path).readAsBytes();
+        final b64 = base64Encode(bytes);
+        await _chatService.sendMessage(
+          peerUid: widget.peerUid,
+          text: 'Pesan suara (${duration}s)',
+          audioBase64: b64,
+          audioDurationSec: duration,
+        );
+      }
+      return;
     }
+
+    final micStatus = await Permission.microphone.request();
+    if (!micStatus.isGranted) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Izin mikrofon diperlukan untuk mengirim voice.')),
+      );
+      return;
+    }
+
+    final dir = await getTemporaryDirectory();
+    final filePath = '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(
+      const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100),
+      path: filePath,
+    );
+
+    setState(() {
+      _isRecording = true;
+      _recordSec = 0;
+    });
+
+    _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _recordSec++);
+    });
+  }
+
+  Future<void> _playVoice(String msgId, String audioBase64) async {
+    if (audioBase64.isEmpty) return;
+    try {
+      if (_playingMsgId == msgId) {
+        await _player.stop();
+        setState(() => _playingMsgId = null);
+        return;
+      }
+      final bytes = base64Decode(audioBase64);
+      final dir = await getTemporaryDirectory();
+      final tempFile = File('${dir.path}/play_$msgId.m4a');
+      await tempFile.writeAsBytes(bytes, flush: true);
+
+      setState(() => _playingMsgId = msgId);
+      await _player.play(DeviceFileSource(tempFile.path));
+      _player.onPlayerComplete.listen((_) {
+        if (mounted) setState(() => _playingMsgId = null);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _playingMsgId = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Gagal memutar pesan suara.')),
+      );
+    }
+  }
+
+  void _openCall(bool isVideo) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CallScreen(
+          peerUid: widget.peerUid,
+          peerName: widget.peerName,
+          peerPin: widget.peerPin,
+          isVideo: isVideo,
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _recordTimer?.cancel();
+    _recorder.dispose();
+    _player.dispose();
     _msgCtrl.dispose();
+    _scrollCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final myUid = _chatService.currentUid;
+
     return Scaffold(
-      backgroundColor: const Color(0xFF14171C),
       appBar: AppBar(
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.peerName, style: const TextStyle(fontSize: 16)),
-            Text(
-              'PIN: ${widget.peerPin}',
-              style: const TextStyle(fontSize: 11, color: Colors.lightBlueAccent),
-            ),
+            Text(widget.peerName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Text('PIN: ${widget.peerPin}', style: const TextStyle(fontSize: 11, color: Colors.white70)),
           ],
         ),
-        backgroundColor: const Color(0xFF101318),
-        foregroundColor: Colors.white,
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: TextButton(
-              onPressed: _sendPing,
-              style: TextButton.styleFrom(
-                backgroundColor: const Color(0xFFD32F2F),
-                foregroundColor: Colors.white,
-              ),
-              child: const Text(
-                'PING!!!',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
+          IconButton(
+            icon: const Icon(Icons.call),
+            tooltip: 'Telpon',
+            onPressed: () => _openCall(false),
+          ),
+          IconButton(
+            icon: const Icon(Icons.videocam),
+            tooltip: 'Video Call',
+            onPressed: () => _openCall(true),
           ),
         ],
       ),
       body: Column(
         children: [
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(12),
-              itemCount: _messages.length,
-              itemBuilder: (context, index) {
-                final m = _messages[index];
-                final isMe = (m['is_me'] ?? 0) == 1;
-                final isPing = (m['msg_type'] ?? 'text') == 'ping';
-                final content = (m['content'] ?? '').toString();
-                final status = (m['status'] ?? 'pending').toString();
+            child: StreamBuilder<List<Map<String, dynamic>>>(
+              stream: _chatService.streamMessages(widget.peerUid),
+              builder: (context, snapshot) {
+                final msgs = snapshot.data ?? [];
+                if (msgs.isNotEmpty) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _handleIncomingSound(msgs, myUid);
+                  });
+                }
+                if (msgs.isEmpty) {
+                  return const Center(child: Text('Mulai percakapan, kirim voice, atau tekan PING!!!'));
+                }
+                return ListView.builder(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.all(12),
+                  itemCount: msgs.length,
+                  itemBuilder: (context, index) {
+                    final m = msgs[index];
+                    final msgId = (m['id'] ?? '').toString();
+                    final senderUid = (m['senderUid'] ?? '').toString();
+                    final isMe = senderUid == myUid;
+                    final text = (m['text'] ?? '').toString();
+                    final isPing = m['isPing'] == true;
+                    final type = (m['type'] ?? 'text').toString();
+                    final audioBase64 = (m['audioBase64'] ?? '').toString();
+                    final durationSec = (m['audioDurationSec'] ?? 0).toString();
+                    final status = (m['status'] ?? 'D').toString();
 
-                return Align(
-                  alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: isPing
-                          ? const Color(0xFF4A1414)
-                          : (isMe ? const Color(0xFF0D476A) : const Color(0xFF232933)),
-                      borderRadius: BorderRadius.circular(10),
-                      border: isPing
-                          ? Border.all(color: Colors.redAccent, width: 1.5)
-                          : null,
-                    ),
-                    child: Column(
-                      crossAxisAlignment:
-                          isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          content,
-                          style: TextStyle(
-                            fontSize: isPing ? 18 : 15,
-                            fontWeight: isPing ? FontWeight.bold : FontWeight.normal,
-                            color: isPing ? Colors.redAccent.shade100 : Colors.white,
-                          ),
+                    if (!isMe && status == 'D' && msgId.isNotEmpty) {
+                      _chatService.markMessageRead(widget.peerUid, msgId);
+                    }
+
+                    return Align(
+                      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+                        decoration: BoxDecoration(
+                          color: isPing
+                              ? const Color(0xFFF27624)
+                              : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
+                          borderRadius: BorderRadius.circular(10),
                         ),
-                        if (isMe) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            _formatStatusBadge(status),
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: status == 'read'
-                                  ? Colors.lightBlueAccent
-                                  : Colors.white60,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (type == 'voice')
+                              InkWell(
+                                onTap: () => _playVoice(msgId, audioBase64),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      _playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Voice (${durationSec}s)',
+                                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              Text(
+                                text,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
+                                  fontSize: isPing ? 16 : 14,
+                                ),
+                              ),
+                            const SizedBox(height: 4),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (isMe)
+                                  Text(
+                                    status,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: status == 'R' ? Colors.lightGreenAccent : Colors.white70,
+                                    ),
+                                  ),
+                              ],
                             ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
             ),
           ),
-          const Divider(height: 1, color: Color(0xFF282E38)),
+          if (_isRecording)
+            Container(
+              width: double.infinity,
+              color: Colors.red.withOpacity(0.2),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Text(
+                'Merekam voice... ${_recordSec}s (tekan ikon mic lagi untuk kirim)',
+                style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600),
+              ),
+            ),
           Container(
-            color: const Color(0xFF1A1E24),
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            color: const Color(0xFF1A2028),
             child: Row(
               children: [
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFF27624),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: _sendPing,
+                  child: const Text('PING!!!', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  icon: Icon(_isRecording ? Icons.stop : Icons.mic),
+                  color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA),
+                  tooltip: 'Voice',
+                  onPressed: _toggleVoiceRecord,
+                ),
                 Expanded(
                   child: TextField(
                     controller: _msgCtrl,
-                    style: const TextStyle(color: Colors.white),
                     decoration: const InputDecoration(
-                      hintText: 'Ketik pesan...',
-                      hintStyle: TextStyle(color: Colors.white38),
-                      filled: true,
-                      fillColor: Color(0xFF14171C),
-                      border: OutlineInputBorder(),
-                      isDense: true,
+                      hintText: 'Tulis pesan...',
+                      border: InputBorder.none,
                     ),
-                    onSubmitted: (_) => _sendText(),
                   ),
                 ),
-                const SizedBox(width: 8),
                 IconButton(
-                  onPressed: _sendText,
                   icon: const Icon(Icons.send, color: Color(0xFF0098DA)),
+                  onPressed: _sendText,
                 ),
               ],
             ),
