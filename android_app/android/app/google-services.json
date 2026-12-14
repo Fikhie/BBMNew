@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "555315765000",
+    "firebase_url": "https://bbm-klasik-local-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "bbm-klasik-local",
+    "storage_bucket": "bbm-klasik-local.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:555315765000:android:a58add585f015e5c86d6bd",
+        "android_client_info": {
+          "package_name": "com.tau.classic"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBMXUIee-sQIRjViMqrBDvdvLpdHQ5CywE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
