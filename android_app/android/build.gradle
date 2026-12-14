@@ -6,12 +6,19 @@ allprojects {
 }
 
 rootProject.buildDir = "../build"
+
+gradle.beforeProject { proj ->
+    proj.ext.set("compileSdkVersion", 36)
+    proj.ext.set("targetSdkVersion", 36)
+    proj.ext.set("minSdkVersion", 23)
+}
+
 subprojects { sub ->
     sub.buildDir = "${rootProject.buildDir}/${sub.name}"
-    sub.plugins.withId("com.android.library") {
-        def libExt = sub.extensions.findByName("android")
-        if (libExt != null) {
-            libExt.compileSdk = 37
+    sub.afterEvaluate { p ->
+        def androidExt = p.extensions.findByName("android")
+        if (androidExt != null) {
+            androidExt.compileSdk = 36
         }
     }
 }
