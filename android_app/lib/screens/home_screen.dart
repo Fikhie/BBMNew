@@ -356,6 +356,120 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _showEditProfileNameDialog() {
+    final nameCtrl = TextEditingController(text: _myName);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Ganti Nama Profil'),
+        content: TextField(
+          controller: nameCtrl,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            labelText: 'Nama Baru',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              final nextName = nameCtrl.text.trim();
+              if (nextName.isEmpty) return;
+              Navigator.pop(ctx);
+              try {
+                await _chatService.updateProfileName(nextName);
+                if (!mounted) return;
+                setState(() => _myName = nextName);
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Nama profil berhasil diperbarui.')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Gagal mengganti nama: $e')),
+                );
+              }
+            },
+            child: const Text('Simpan'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteContact(String contactUid, String contactName) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Kontak'),
+        content: Text('Hapus "$contactName" dari daftar kontak Anda?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await _chatService.deleteContact(contactUid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Kontak "$contactName" dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus kontak: $e')),
+      );
+    }
+  }
+
+  Future<void> _confirmDeleteChat(String peerUid, String peerName) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Chat'),
+        content: Text('Hapus seluruh riwayat chat dengan "$peerName"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await _chatService.deleteChat(peerUid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Riwayat chat dengan "$peerName" dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus chat: $e')),
+      );
+    }
+  }
+
   Widget _buildChatTab() {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _chatService.streamContacts(),
@@ -380,7 +494,18 @@ class _HomeScreenState extends State<HomeScreen> {
               leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 22),
               title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text('$sub  •  PIN: $pin', maxLines: 1, overflow: TextOverflow.ellipsis),
-              trailing: const Icon(Icons.chevron_right_rounded),
+              onLongPress: () => _confirmDeleteChat(peerUid, name),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                    tooltip: 'Hapus Chat',
+                    onPressed: () => _confirmDeleteChat(peerUid, name),
+                  ),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
+              ),
               onTap: () {
                 Navigator.push(
                   context,
@@ -734,20 +859,31 @@ class _HomeScreenState extends State<HomeScreen> {
                           leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 20),
                           title: Text(name),
                           subtitle: Text('PIN: $pin'),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.chat_bubble_rounded),
-                            onPressed: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => ChatScreen(
-                                    peerUid: peerUid,
-                                    peerName: name,
-                                    peerPin: pin,
-                                  ),
-                                ),
-                              );
-                            },
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.chat_bubble_rounded),
+                                tooltip: 'Chat',
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ChatScreen(
+                                        peerUid: peerUid,
+                                        peerName: name,
+                                        peerPin: pin,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                                tooltip: 'Hapus Kontak',
+                                onPressed: () => _confirmDeleteContact(peerUid, name),
+                              ),
+                            ],
                           ),
                         );
                       },
@@ -791,7 +927,24 @@ class _HomeScreenState extends State<HomeScreen> {
                   icon: const Icon(Icons.image_rounded),
                   label: const Text('Ganti Foto Profil'),
                 ),
-                Text(_myName, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        _myName,
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.edit_rounded, size: 18, color: Color(0xFF0098DA)),
+                      tooltip: 'Ganti Nama',
+                      onPressed: _showEditProfileNameDialog,
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 4),
                 Text('PIN tau: $_myPin', style: const TextStyle(color: Color(0xFF0098DA), fontWeight: FontWeight.w600)),
                 const SizedBox(height: 4),

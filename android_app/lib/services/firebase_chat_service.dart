@@ -342,4 +342,45 @@ class FirebaseChatService {
       'updatedAt': DateTime.now().toIso8601String(),
     });
   }
+
+  Future<void> updateProfileName(String newName) async {
+    final cleanName = newName.trim();
+    if (cleanName.isEmpty) {
+      throw Exception('Nama profil tidak boleh kosong.');
+    }
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    try {
+      await _auth.currentUser?.updateDisplayName(cleanName);
+    } catch (_) {}
+    await _usersRef.child(currentUid).update({
+      'name': cleanName,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> deleteContact(String contactUid) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanUid = contactUid.trim();
+    if (cleanUid.isEmpty) {
+      throw Exception('UID kontak tidak valid.');
+    }
+    await _contactsRef.child(cleanUid).remove();
+  }
+
+  Future<void> deleteChat(String peerUid) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanPeerUid = peerUid.trim();
+    if (cleanPeerUid.isEmpty) {
+      throw Exception('UID tujuan chat tidak valid.');
+    }
+    final chatId = buildChatId(currentUid, cleanPeerUid);
+    await _chatsRef.child(chatId).remove();
+  }
+
 }

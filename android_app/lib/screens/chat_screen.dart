@@ -194,6 +194,41 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _deleteCurrentChat() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Chat'),
+        content: Text('Hapus seluruh percakapan dengan "${widget.peerName}"?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await _chatService.deleteChat(widget.peerUid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Percakapan berhasil dihapus.')),
+      );
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus chat: $e')),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _recordTimer?.cancel();
@@ -227,6 +262,11 @@ class _ChatScreenState extends State<ChatScreen> {
             icon: const Icon(Icons.videocam),
             tooltip: 'Video Call',
             onPressed: () => _openCall(true),
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: 'Hapus Chat',
+            onPressed: _deleteCurrentChat,
           ),
         ],
       ),
