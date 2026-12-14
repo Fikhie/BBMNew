@@ -5,25 +5,9 @@ plugins {
     id "com.google.gms.google-services"
 }
 
-def localProperties = new Properties()
-def localPropertiesFile = rootProject.file("local.properties")
-if (localPropertiesFile.exists()) {
-    localPropertiesFile.withReader("UTF-8") { reader ->
-        localProperties.load(reader)
-    }
-}
-
-def flutterVersionCode = localProperties.getProperty("flutter.versionCode") ?: "3"
-def flutterVersionName = localProperties.getProperty("flutter.versionName") ?: "1.2.0"
-
-def hasReleaseKeystore = file("release-keystore.jks").exists() &&
-        System.getenv("STORE_PASSWORD") &&
-        System.getenv("KEY_PASSWORD") &&
-        System.getenv("KEY_ALIAS")
-
 android {
-    namespace = "com.bbmlokal.classic"
-    compileSdk = 37
+    namespace = "com.tau.classic"
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -36,29 +20,16 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.bbmlokal.classic"
-        minSdk = 21
-        targetSdk = flutter.targetSdkVersion
-        versionCode = flutterVersionCode.toInteger()
-        versionName = flutterVersionName
-    }
-
-    signingConfigs {
-        if (hasReleaseKeystore) {
-            release {
-                storeFile = file("release-keystore.jks")
-                storePassword = System.getenv("STORE_PASSWORD")
-                keyPassword = System.getenv("KEY_PASSWORD")
-                keyAlias = System.getenv("KEY_ALIAS")
-            }
-        }
+        applicationId = "com.tau.classic"
+        minSdk = 23
+        targetSdk = 36
+        versionCode = flutter.versionCode
+        versionName = flutter.versionName
     }
 
     buildTypes {
         release {
-            signingConfig = hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
-            minifyEnabled = false
-            shrinkResources = false
+            signingConfig = signingConfigs.debug
         }
     }
 }
