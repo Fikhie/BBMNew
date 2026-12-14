@@ -6,16 +6,10 @@ allprojects {
 }
 
 rootProject.buildDir = "../build"
-subprojects {
-    project.buildDir = "${rootProject.buildDir}/${project.name}"
-    project.evaluationDependsOn(":app")
-    afterEvaluate { sub ->
-        if (sub.hasProperty("android")) {
-            def androidExt = sub.extensions.findByName("android")
-            if (androidExt != null && androidExt.hasProperty("compileSdk")) {
-                androidExt.compileSdk = 37
-            }
-        }
+subprojects { sub ->
+    sub.buildDir = "${rootProject.buildDir}/${sub.name}"
+    sub.plugins.withId("com.android.library") {
+        sub.android.compileSdk = 37
     }
 }
 
