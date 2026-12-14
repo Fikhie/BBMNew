@@ -9,7 +9,21 @@ rootProject.buildDir = "../build"
 subprojects { sub ->
     sub.buildDir = "${rootProject.buildDir}/${sub.name}"
     sub.plugins.withId("com.android.library") {
-        sub.android.compileSdk = 37
+        def libExt = sub.extensions.findByName("android")
+        if (libExt != null) {
+            libExt.compileSdk = 37
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    rootProject.allprojects { proj ->
+        proj.plugins.withId("com.android.library") {
+            def libExt = proj.extensions.findByName("android")
+            if (libExt != null) {
+                libExt.compileSdk = 37
+            }
+        }
     }
 }
 
