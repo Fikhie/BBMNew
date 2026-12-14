@@ -47,19 +47,24 @@ class ThemeService extends ChangeNotifier {
       );
 
   Future<void> loadTheme() async {
-    final prefs = await SharedPreferences.getInstance();
-    _isDarkMode = prefs.getBool(_prefKey) ?? true;
-    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _isDarkMode = prefs.getBool(_prefKey) ?? true;
+      notifyListeners();
 
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null) {
-      final snap = await FirebaseDatabase.instance.ref('users/$uid/isDarkMode').get();
-      if (snap.exists && snap.value is bool) {
-        _isDarkMode = snap.value as bool;
-        await prefs.setBool(_prefKey, _isDarkMode);
-        notifyListeners();
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) {
+        final snap = await FirebaseDatabase.instance
+            .ref('users/$uid/isDarkMode')
+            .get()
+            .timeout(const Duration(seconds: 6));
+        if (snap.exists && snap.value is bool) {
+          _isDarkMode = snap.value as bool;
+          await prefs.setBool(_prefKey, _isDarkMode);
+          notifyListeners();
+        }
       }
-    }
+    } catch (_) {}
   }
 
   Future<void> setDarkMode(bool value) async {
@@ -67,15 +72,19 @@ class ThemeService extends ChangeNotifier {
     _isDarkMode = value;
     notifyListeners();
 
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_prefKey, _isDarkMode);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefKey, _isDarkMode);
+    } catch (_) {}
 
-    final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid != null) {
-      await FirebaseDatabase.instance.ref('users/$uid').update({
-        'isDarkMode': _isDarkMode,
-      });
-    }
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid != null) {
+        await FirebaseDatabase.instance.ref('users/$uid').update({
+          'isDarkMode': _isDarkMode,
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> toggleTheme() => setDarkMode(!_isDarkMode);
