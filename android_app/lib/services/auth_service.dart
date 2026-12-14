@@ -1,21 +1,34 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'pin_service.dart';
 
 class AuthService {
-  static const String _keyName = 'bbm_user_name';
-  static const String _keyEmail = 'bbm_user_email';
-  static const String _keyPersonalMsg = 'bbm_personal_msg';
+  static const String _keyName = 'tau_user_name';
+  static const String _keyEmail = 'tau_user_email';
+  static const String _keyPin = 'tau_user_pin';
+  static const String _keyStatus = 'tau_user_status';
 
-  static FirebaseAuth get _auth => FirebaseAuth.instance;
-  static DatabaseReference get _db => FirebaseDatabase.instance.ref();
+  final FirebaseAuth _auth = FirebaseAuth.instance;
+  final FirebaseDatabase _db = FirebaseDatabase.instance;
 
-  static Future<bool> isLoggedIn() async {
-    return _auth.currentUser != null;
+  User? get currentUser => _auth.currentUser;
+
+  String _generatePinFromUid(String uid) {
+    const alphabet = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+    int hash = 17;
+    for (final code in uid.codeUnits) {
+      hash = (hash * 31 + code) & 0x7fffffff;
+    }
+    final buf = StringBuffer('T');
+    int seed = hash == 0 ? 123456789 : hash;
+    for (int i = 0; i < 8; i++) {
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+      buf.write(alphabet[seed % alphabet.length]);
+    }
+    return buf.toString();
   }
 
-  static Future<String?> registerAccount({
+  Future<String?> registerAccount({
     required String name,
     required String email,
     required String password,
@@ -24,59 +37,51 @@ class AuthService {
     final cleanEmail = email.trim().toLowerCase();
     final cleanPass = password.trim();
 
-    if (cleanName.isEmpty) {
-      return 'Nama wajib diisi.';
-    }
-    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
-      return 'Email tidak valid.';
-    }
-    if (cleanPass.length < 6) {
-      return 'Password minimal 6 karakter untuk Firebase.';
-    }
+    if (cleanName.isEmpty) return 'Nama lengkap wajib diisi.';
+    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) return 'Format email tidak valid.';
+    if (cleanPass.length < 6) return 'Password minimal 6 karakter.';
 
     try {
       final cred = await _auth.createUserWithEmailAndPassword(
         email: cleanEmail,
         password: cleanPass,
       );
-      final uid = cred.user!.uid;
-      await cred.user!.updateDisplayName(cleanName);
+      final user = cred.user;
+      if (user == null) return 'Akun gagal dibuat.';
 
-      final pin = await PinService.getOrCreateMyPin();
-      const defaultStatus = 'Available - BBM Classic';
+      try {
+        await user.updateDisplayName(cleanName);
+      } catch (_) {}
 
-      await _db.child('users/$uid').set({
-        'uid': uid,
+      final pin = _generatePinFromUid(user.uid);
+      const defaultStatus = 'Aktif di tau';
+
+      await _db.ref('users/${user.uid}').set({
+        'uid': user.uid,
         'name': cleanName,
         'email': cleanEmail,
         'pin': pin,
-        'statusMsg': defaultStatus,
+        'statusMessage': defaultStatus,
+        'photoBase64': '',
         'online': true,
         'updatedAt': ServerValue.timestamp,
-      });
-
-      await _db.child('pin_directory/$pin').set({
-        'uid': uid,
-        'name': cleanName,
-        'pin': pin,
-        'statusMsg': defaultStatus,
       });
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyName, cleanName);
       await prefs.setString(_keyEmail, cleanEmail);
-      await prefs.setString(_keyPersonalMsg, defaultStatus);
-      await PinService.saveLocalPin(pin);
+      await prefs.setString(_keyPin, pin);
+      await prefs.setString(_keyStatus, defaultStatus);
 
       return null;
     } on FirebaseAuthException catch (e) {
-      return e.message ?? 'Gagal mendaftar ke Firebase.';
+      return e.message ?? 'Gagal mendaftar akun.';
     } catch (e) {
       return 'Terjadi kesalahan saat mendaftar: $e';
     }
   }
 
-  static Future<String?> loginAccount({
+  Future<String?> loginAccount({
     required String email,
     required String password,
   }) async {
@@ -84,7 +89,7 @@ class AuthService {
     final cleanPass = password.trim();
 
     if (cleanEmail.isEmpty || cleanPass.isEmpty) {
-      return 'Email dan Password wajib diisi.';
+      return 'Email dan password wajib diisi.';
     }
 
     try {
@@ -92,112 +97,63 @@ class AuthService {
         email: cleanEmail,
         password: cleanPass,
       );
-      final uid = cred.user!.uid;
+      final user = cred.user;
+      if (user == null) return 'Login gagal.';
 
-      final snap = await _db.child('users/$uid').get();
-      String name = cred.user!.displayName?.trim().isNotEmpty == true
-          ? cred.user!.displayName!.trim()
+      final snap = await _db.ref('users/${user.uid}').get();
+      String pin = _generatePinFromUid(user.uid);
+      String name = (user.displayName ?? '').trim().isNotEmpty
+          ? user.displayName!.trim()
           : cleanEmail.split('@').first;
-      String statusMsg = 'Available - BBM Classic';
-      String pin = await PinService.getOrCreateMyPin();
+      String statusMsg = 'Aktif di tau';
+      String photoBase64 = '';
 
       if (snap.exists && snap.value is Map) {
-        final data = Map<String, dynamic>.from(snap.value as Map);
+        final data = Map<dynamic, dynamic>.from(snap.value as Map);
+        if ((data['pin'] ?? '').toString().trim().isNotEmpty) {
+          pin = data['pin'].toString().trim().toUpperCase();
+        }
         if ((data['name'] ?? '').toString().trim().isNotEmpty) {
           name = data['name'].toString().trim();
         }
-        if ((data['statusMsg'] ?? '').toString().trim().isNotEmpty) {
-          statusMsg = data['statusMsg'].toString().trim();
+        if ((data['statusMessage'] ?? '').toString().trim().isNotEmpty) {
+          statusMsg = data['statusMessage'].toString().trim();
         }
-        final remotePin = (data['pin'] ?? '').toString().trim().toUpperCase();
-        if (PinService.isValidPin(remotePin)) {
-          pin = remotePin;
-        }
+        photoBase64 = (data['photoBase64'] ?? '').toString();
       }
 
-      await _db.child('users/$uid').update({
-        'uid': uid,
+      await _db.ref('users/${user.uid}').update({
+        'uid': user.uid,
         'name': name,
         'email': cleanEmail,
         'pin': pin,
-        'statusMsg': statusMsg,
+        'statusMessage': statusMsg,
+        'photoBase64': photoBase64,
         'online': true,
         'updatedAt': ServerValue.timestamp,
-      });
-
-      await _db.child('pin_directory/$pin').set({
-        'uid': uid,
-        'name': name,
-        'pin': pin,
-        'statusMsg': statusMsg,
       });
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyName, name);
       await prefs.setString(_keyEmail, cleanEmail);
-      await prefs.setString(_keyPersonalMsg, statusMsg);
-      await PinService.saveLocalPin(pin);
+      await prefs.setString(_keyPin, pin);
+      await prefs.setString(_keyStatus, statusMsg);
 
       return null;
     } on FirebaseAuthException catch (e) {
-      return e.message ?? 'Email atau Password salah.';
+      return e.message ?? 'Email atau password salah.';
     } catch (e) {
       return 'Terjadi kesalahan saat login: $e';
     }
   }
 
-  static Future<void> logout() async {
+  Future<void> signOut() async {
     final uid = _auth.currentUser?.uid;
     if (uid != null) {
       try {
-        await _db.child('users/$uid/online').set(false);
+        await _db.ref('users/$uid/online').set(false);
       } catch (_) {}
     }
     await _auth.signOut();
-  }
-
-  static Future<Map<String, String>> getProfile() async {
-    final prefs = await SharedPreferences.getInstance();
-    final user = _auth.currentUser;
-    final pin = await PinService.getOrCreateMyPin();
-
-    return {
-      'name': user?.displayName?.trim().isNotEmpty == true
-          ? user!.displayName!.trim()
-          : (prefs.getString(_keyName) ?? 'BBM User'),
-      'email': user?.email ?? (prefs.getString(_keyEmail) ?? '-'),
-      'pin': pin,
-      'statusMsg': prefs.getString(_keyPersonalMsg) ?? 'Available - BBM Classic',
-    };
-  }
-
-  static Future<void> updateStatusMsg(String msg) async {
-    final cleanMsg = msg.trim();
-    if (cleanMsg.isEmpty) return;
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_keyPersonalMsg, cleanMsg);
-
-    final pin = await PinService.getOrCreateMyPin();
-    final uid = _auth.currentUser?.uid;
-
-    if (uid != null) {
-      await _db.child('users/$uid/statusMsg').set(cleanMsg);
-    }
-    await _db.child('pin_directory/$pin/statusMsg').set(cleanMsg);
-  }
-
-  static Future<String?> lookupContactNameByPin(String pin) async {
-    final cleanPin = pin.trim().toUpperCase();
-    if (!PinService.isValidPin(cleanPin)) return null;
-    try {
-      final snap = await _db.child('pin_directory/$cleanPin').get();
-      if (snap.exists && snap.value is Map) {
-        final map = Map<String, dynamic>.from(snap.value as Map);
-        final name = (map['name'] ?? '').toString().trim();
-        if (name.isNotEmpty) return name;
-      }
-    } catch (_) {}
-    return null;
   }
 }

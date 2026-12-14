@@ -49,18 +49,24 @@ class FirebaseChatService {
   }
 
   Future<void> addContactByPin(String pin) async {
-    if (currentUid.isEmpty) return;
-    final target = await findUserByPin(pin);
+    if (currentUid.isEmpty) {
+      throw Exception('Anda belum login ke akun tau.');
+    }
+    final cleanPin = pin.trim().toUpperCase();
+    final target = await findUserByPin(cleanPin);
     if (target == null) {
-      throw Exception('PIN tidak ditemukan.');
+      throw Exception('PIN $cleanPin tidak ditemukan di server.');
     }
     final targetUid = target['uid'].toString();
+    if (targetUid.isEmpty) {
+      throw Exception('Data UID target tidak valid.');
+    }
     if (targetUid == currentUid) {
       throw Exception('Tidak dapat menambahkan PIN sendiri.');
     }
     await _contactsRef.child(targetUid).set({
       'uid': targetUid,
-      'pin': target['pin'] ?? pin.toUpperCase(),
+      'pin': target['pin'] ?? cleanPin,
       'name': target['name'] ?? 'Pengguna tau',
       'statusMessage': target['statusMessage'] ?? 'Tersedia di tau',
       'photoBase64': target['photoBase64'] ?? '',
@@ -95,8 +101,13 @@ class FirebaseChatService {
     String? audioBase64,
     int? audioDurationSec,
   }) async {
-    if (currentUid.isEmpty) return;
-    final chatId = buildChatId(currentUid, peerUid);
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif. Silakan login ulang.');
+    }
+    if (peerUid.trim().isEmpty) {
+      throw Exception('UID tujuan chat kosong.');
+    }
+    final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
     final bodyText = isPing
@@ -142,8 +153,13 @@ class FirebaseChatService {
   }
 
   Future<void> markMessageRead(String peerUid, String messageId) async {
-    if (currentUid.isEmpty) return;
-    final chatId = buildChatId(currentUid, peerUid);
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif. Silakan login ulang.');
+    }
+    if (peerUid.trim().isEmpty) {
+      throw Exception('UID tujuan chat kosong.');
+    }
+    final chatId = buildChatId(currentUid, peerUid.trim());
     await _chatsRef.child(chatId).child('messages').child(messageId).update({
       'status': 'R',
     });

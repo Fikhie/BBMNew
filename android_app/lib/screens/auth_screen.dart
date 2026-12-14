@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../services/auth_service.dart';
-import '../services/firebase_chat_service.dart';
 import 'home_screen.dart';
 
 class AuthScreen extends StatefulWidget {
@@ -11,6 +10,7 @@ class AuthScreen extends StatefulWidget {
 }
 
 class _AuthScreenState extends State<AuthScreen> {
+  final AuthService _authService = AuthService();
   bool _isLoginMode = true;
   bool _loading = false;
 
@@ -27,24 +27,31 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   Future<void> _submit() async {
+    if (_loading) return;
     setState(() => _loading = true);
+
+    final wasRegister = !_isLoginMode;
     String? errorMsg;
 
-    if (_isLoginMode) {
-      errorMsg = await AuthService.loginAccount(
-        email: _emailCtrl.text,
-        password: _passCtrl.text,
-      );
-    } else {
-      errorMsg = await AuthService.registerAccount(
-        name: _nameCtrl.text,
-        email: _emailCtrl.text,
-        password: _passCtrl.text,
-      );
-    }
-
-    if (errorMsg == null) {
-      await FirebaseChatService.instance.startForMyPin();
+    try {
+      if (_isLoginMode) {
+        errorMsg = await _authService.loginAccount(
+          email: _emailCtrl.text,
+          password: _passCtrl.text,
+        ).timeout(const Duration(seconds: 25), onTimeout: () {
+          return 'Koneksi timeout saat login. Periksa internet atau aturan Firebase.';
+        });
+      } else {
+        errorMsg = await _authService.registerAccount(
+          name: _nameCtrl.text,
+          email: _emailCtrl.text,
+          password: _passCtrl.text,
+        ).timeout(const Duration(seconds: 25), onTimeout: () {
+          return 'Koneksi timeout saat mendaftar. Periksa koneksi internet dan Firebase Auth/Database.';
+        });
+      }
+    } catch (e) {
+      errorMsg = 'Terjadi kesalahan: $e';
     }
 
     if (!mounted) return;
@@ -52,14 +59,33 @@ class _AuthScreenState extends State<AuthScreen> {
 
     if (errorMsg != null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(errorMsg)),
+        SnackBar(
+          content: Text(errorMsg),
+          backgroundColor: Colors.redAccent,
+        ),
       );
       return;
     }
 
-    Navigator.pushReplacement(
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          wasRegister
+              ? 'Pendaftaran berhasil! Akun tau Anda sudah aktif.'
+              : 'Login berhasil! Selamat datang di tau.',
+        ),
+        backgroundColor: Colors.green.shade700,
+        duration: const Duration(seconds: 2),
+      ),
+    );
+
+    await Future.delayed(const Duration(milliseconds: 500));
+    if (!mounted) return;
+
+    Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (_) => const HomeScreen()),
+      (route) => false,
     );
   }
 
@@ -89,7 +115,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 12),
                   const Text(
-                    'BBM CLASSIC FIREBASE',
+                    'tau CLASSIC',
                     style: TextStyle(
                       color: Colors.white,
                       fontSize: 18,
@@ -99,11 +125,10 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'PIN 9 Digit • Status D/R • PING',
+                    'PIN • Barcode/QR • Group • Status • PING',
                     style: TextStyle(color: Colors.white54, fontSize: 12),
                   ),
                   const SizedBox(height: 18),
-
                   Row(
                     children: [
                       Expanded(
@@ -116,7 +141,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             fontWeight: FontWeight.bold,
                           ),
                           backgroundColor: const Color(0xFF2A303B),
-                          onSelected: (_) => setState(() => _isLoginMode = true),
+                          onSelected: _loading
+                              ? null
+                              : (_) => setState(() => _isLoginMode = true),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -130,13 +157,14 @@ class _AuthScreenState extends State<AuthScreen> {
                             fontWeight: FontWeight.bold,
                           ),
                           backgroundColor: const Color(0xFF2A303B),
-                          onSelected: (_) => setState(() => _isLoginMode = false),
+                          onSelected: _loading
+                              ? null
+                              : (_) => setState(() => _isLoginMode = false),
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 16),
-
                   if (!_isLoginMode) ...[
                     TextField(
                       controller: _nameCtrl,
@@ -152,7 +180,6 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                     const SizedBox(height: 12),
                   ],
-
                   TextField(
                     controller: _emailCtrl,
                     keyboardType: TextInputType.emailAddress,
@@ -169,7 +196,6 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-
                   TextField(
                     controller: _passCtrl,
                     obscureText: true,
@@ -184,7 +210,6 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ),
                   const SizedBox(height: 20),
-
                   SizedBox(
                     width: double.infinity,
                     height: 46,
@@ -195,16 +220,23 @@ class _AuthScreenState extends State<AuthScreen> {
                         foregroundColor: Colors.white,
                       ),
                       child: _loading
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: Colors.white,
-                              ),
+                          ? Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: const [
+                                SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                SizedBox(width: 10),
+                                Text('Memproses...'),
+                              ],
                             )
                           : Text(
-                              _isLoginMode ? 'MASUK KE BBM' : 'DAFTAR & BUAT PIN',
+                              _isLoginMode ? 'MASUK KE tau' : 'DAFTAR AKUN tau',
                               style: const TextStyle(fontWeight: FontWeight.bold),
                             ),
                     ),

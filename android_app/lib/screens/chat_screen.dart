@@ -66,7 +66,31 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = _msgCtrl.text.trim();
     if (text.isEmpty) return;
     _msgCtrl.clear();
-    await _chatService.sendMessage(peerUid: widget.peerUid, text: text);
+    try {
+      await _chatService.sendMessage(peerUid: widget.peerUid, text: text);
+      _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      _msgCtrl.text = text;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Pesan gagal terkirim: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
   }
 
   Future<void> _sendPing() async {
@@ -212,10 +236,25 @@ class _ChatScreenState extends State<ChatScreen> {
             child: StreamBuilder<List<Map<String, dynamic>>>(
               stream: _chatService.streamMessages(widget.peerUid),
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        'Gagal memuat pesan: ${snapshot.error}',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                }
                 final msgs = snapshot.data ?? [];
                 if (msgs.isNotEmpty) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
                     _handleIncomingSound(msgs, myUid);
+                    if (msgs.length != _lastCount) {
+                      _lastCount = msgs.length;
+                      _scrollToBottom();
+                    }
                   });
                 }
                 if (msgs.isEmpty) {
@@ -340,6 +379,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 Expanded(
                   child: TextField(
                     controller: _msgCtrl,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _sendText(),
                     decoration: const InputDecoration(
                       hintText: 'Tulis pesan...',
                       border: InputBorder.none,
