@@ -31,7 +31,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
       final m = RegExp(r'[A-Z0-9]{6,12}').firstMatch(afterPrefix);
       if (m != null) return m.group(0);
     }
-    final m = RegExp(r'T[A-Z0-9]{8}').firstMatch(upper);
+    final m = RegExp(r'\bT[A-Z0-9]{8}\b').firstMatch(upper);
     if (m != null) return m.group(0);
     final mGeneral = RegExp(r'[A-Z0-9]{6,12}').firstMatch(upper);
     return mGeneral?.group(0);
