@@ -88,7 +88,7 @@ app.get('/', (req, res) => {
 });
 
 io.on('connection', (socket) => {
-  console.log(`[CONNECT] socket=${socket.id}`);
+  console.log('Socket masuk:', socket.id, 'pin:', registeredPin);
 
   // 1A. Daftar akun baru -> Server terbitkan PIN 9 karakter unik & simpan permanen
   socket.on('auth:register', (data = {}, ack) => {
