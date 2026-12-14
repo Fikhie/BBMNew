@@ -16,17 +16,6 @@ subprojects { sub ->
     }
 }
 
-gradle.projectsEvaluated {
-    rootProject.allprojects { proj ->
-        proj.plugins.withId("com.android.library") {
-            def libExt = proj.extensions.findByName("android")
-            if (libExt != null) {
-                libExt.compileSdk = 37
-            }
-        }
-    }
-}
-
 tasks.register("clean", Delete) {
     delete rootProject.buildDir
 }
