@@ -5,8 +5,24 @@ class FirebaseChatService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
+// Ganti nilai di bawah ini dengan UID atau Email akun khusus Anda (pemilik pemberitahuan server).
+  // Jika masih kosong (''), seluruh akun login sementara diizinkan hingga Anda mengisi UID/Email Anda.
+  static const String serverNoticeOwnerUid = '';
+  static const String serverNoticeOwnerEmail = '';
+
   String get currentUid => _auth.currentUser?.uid ?? '';
-  String get currentEmail => _auth.currentUser?.email ?? '';
+  String get currentEmail => (_auth.currentUser?.email ?? '').trim().toLowerCase();
+
+  bool get canManageServerNotice {
+    final user = _auth.currentUser;
+    if (user == null) return false;
+    final hasUidFilter = serverNoticeOwnerUid.trim().isNotEmpty;
+    final hasEmailFilter = serverNoticeOwnerEmail.trim().isNotEmpty;
+    if (!hasUidFilter && !hasEmailFilter) return true;
+    final uidMatch = hasUidFilter && user.uid.trim() == serverNoticeOwnerUid.trim();
+    final emailMatch = hasEmailFilter && (user.email ?? '').trim().toLowerCase() == serverNoticeOwnerEmail.trim().toLowerCase();
+    return uidMatch || emailMatch;
+  }
 
   DatabaseReference get _usersRef => _db.ref('users');
   DatabaseReference get _contactsRef => _db.ref('contacts/$currentUid');
@@ -299,6 +315,9 @@ class FirebaseChatService {
     String badge = 'SERVER',
     bool active = true,
   }) async {
+    if (!canManageServerNotice) {
+      throw Exception('Hanya akun pemilik yang diizinkan mengubah pemberitahuan server.');
+    }
     await _db.ref('server_notice').set({
       'active': active,
       'badge': badge.trim().isEmpty ? 'SERVER' : badge.trim(),

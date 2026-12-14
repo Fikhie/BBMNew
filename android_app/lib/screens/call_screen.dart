@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
 
@@ -15,7 +14,7 @@ class CallScreen extends StatefulWidget {
     required this.peerUid,
     required this.peerName,
     required this.peerPin,
-    required this.isVideo,
+    this.isVideo = false,
   });
 
   @override
@@ -25,17 +24,14 @@ class CallScreen extends StatefulWidget {
 class _CallScreenState extends State<CallScreen> {
   final FirebaseChatService _chatService = FirebaseChatService();
   final SoundService _soundService = SoundService();
-  final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
-  final RTCVideoRenderer _remoteRenderer = RTCVideoRenderer();
 
-  MediaStream? _localStream;
-  String? _callId;
-  String _callStatus = 'Menghubungkan...';
-  bool _isMuted = false;
-  bool _isSpeakerOn = true;
-  bool _isCameraOff = false;
+  String _callId = '';
+  String _statusText = 'Menghubungkan panggilan...';
+  bool _muted = false;
+  bool _speakerOn = true;
   int _seconds = 0;
   Timer? _timer;
+  StreamSubscription? _callSub;
 
   @override
   void initState() {
@@ -44,186 +40,136 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   Future<void> _initCall() async {
-    await _localRenderer.initialize();
-    await _remoteRenderer.initialize();
-    await _soundService.startCallRingtone();
-
     try {
-      final mediaConstraints = <String, dynamic>{
-        'audio': true,
-        'video': widget.isVideo
-            ? {
-                'facingMode': 'user',
-                'width': 640,
-                'height': 480,
-                'frameRate': 24,
-              }
-            : false,
-      };
-      final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
-      _localStream = stream;
-      _localRenderer.srcObject = stream;
-    } catch (_) {
-      // Tetap lanjutkan tampilan panggilan meski izin kamera/mikrofon belum diberikan
+      final id = await _chatService.startCall(
+        peerUid: widget.peerUid,
+        peerName: widget.peerName,
+        callType: widget.isVideo ? 'video' : 'audio',
+      );
+      if (!mounted) return;
+      setState(() {
+        _callId = id;
+        _statusText = widget.isVideo ? 'Memanggil Video...' : 'Memanggil Suara...';
+      });
+
+      _callSub = _chatService.callRef(id).onValue.listen((event) {
+        if (!mounted || !event.snapshot.exists || event.snapshot.value == null) return;
+        final data = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+        final st = (data['status'] ?? '').toString();
+        if (st == 'accepted') {
+          if (_timer == null) {
+            _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+              if (mounted) setState(() => _seconds++);
+            });
+          }
+          setState(() => _statusText = 'Terhubung');
+        } else if (st == 'rejected' || st == 'ended') {
+          setState(() => _statusText = 'Panggilan berakhir');
+          Future.delayed(const Duration(milliseconds: 600), () {
+            if (mounted && Navigator.canPop(context)) Navigator.pop(context);
+          });
+        }
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _statusText = 'Gagal memulai panggilan: $e');
     }
-
-    final id = await _chatService.startCall(
-      peerUid: widget.peerUid,
-      peerName: widget.peerName,
-      callType: widget.isVideo ? 'video' : 'audio',
-    );
-
-    if (!mounted) return;
-    setState(() {
-      _callId = id;
-      _callStatus = widget.isVideo ? 'Video Call Aktif (Menunggu lawan)' : 'Panggilan Suara Aktif';
-    });
-
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => _seconds++);
-    });
   }
 
-  String _formatDuration(int totalSec) {
-    final m = (totalSec ~/ 60).toString().padLeft(2, '0');
-    final s = (totalSec % 60).toString().padLeft(2, '0');
+  String _formatDuration(int sec) {
+    final m = (sec ~/ 60).toString().padLeft(2, '0');
+    final s = (sec % 60).toString().padLeft(2, '0');
     return '$m:$s';
   }
 
-  void _toggleMute() {
-    final stream = _localStream;
-    if (stream != null) {
-      for (final track in stream.getAudioTracks()) {
-        track.enabled = _isMuted;
-      }
-    }
-    setState(() => _isMuted = !_isMuted);
-  }
-
-  void _toggleCamera() {
-    final stream = _localStream;
-    if (stream != null) {
-      for (final track in stream.getVideoTracks()) {
-        track.enabled = _isCameraOff;
-      }
-    }
-    setState(() => _isCameraOff = !_isCameraOff);
-  }
-
-  Future<void> _hangUp() async {
+  Future<void> _hangup() async {
+    _timer?.cancel();
     await _soundService.stopCallRingtone();
-    if (_callId != null) {
-      await _chatService.updateCallStatus(_callId!, 'ended');
+    if (_callId.isNotEmpty) {
+      try {
+        await _chatService.updateCallStatus(_callId, 'ended');
+      } catch (_) {}
     }
-    if (mounted) Navigator.pop(context);
+    if (mounted && Navigator.canPop(context)) {
+      Navigator.pop(context);
+    }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
-    _soundService.stopCallRingtone();
-    _localStream?.getTracks().forEach((t) => t.stop());
-    _localStream?.dispose();
-    _localRenderer.dispose();
-    _remoteRenderer.dispose();
+    _callSub?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFF10141A),
+      backgroundColor: const Color(0xFF0F172A),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF171D26),
-        title: Text(widget.isVideo ? 'Video Call — ${widget.peerName}' : 'Telpon — ${widget.peerName}'),
+        backgroundColor: Colors.transparent,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        title: Text(widget.isVideo ? 'Video Call tau' : 'Telpon tau'),
       ),
-      body: Column(
-        children: [
-          Expanded(
-            child: widget.isVideo && !_isCameraOff
-                ? Stack(
-                    children: [
-                      Container(
-                        width: double.infinity,
-                        color: Colors.black,
-                        child: RTCVideoView(_localRenderer, mirror: true),
-                      ),
-                      Positioned(
-                        top: 16,
-                        left: 16,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.black54,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Text(
-                            '$_callStatus  •  ${_formatDuration(_seconds)}',
-                            style: const TextStyle(color: Colors.white, fontSize: 12),
-                          ),
-                        ),
-                      ),
-                    ],
-                  )
-                : Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        CircleAvatar(
-                          radius: 46,
-                          backgroundColor: const Color(0xFF0098DA),
-                          child: Text(
-                            widget.peerName.isNotEmpty ? widget.peerName[0].toUpperCase() : 'T',
-                            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          widget.peerName,
-                          style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'PIN: ${widget.peerPin}',
-                          style: const TextStyle(color: Color(0xFF0098DA)),
-                        ),
-                        const SizedBox(height: 12),
-                        Text(
-                          '$_callStatus  •  ${_formatDuration(_seconds)}',
-                          style: const TextStyle(color: Colors.white70),
-                        ),
-                      ],
-                    ),
-                  ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 16),
-            color: const Color(0xFF181E27),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      body: SafeArea(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const SizedBox(height: 24),
+            Column(
               children: [
-                IconButton.filledTonal(
-                  onPressed: _toggleMute,
-                  icon: Icon(_isMuted ? Icons.mic_off : Icons.mic),
-                ),
-                if (widget.isVideo)
-                  IconButton.filledTonal(
-                    onPressed: _toggleCamera,
-                    icon: Icon(_isCameraOff ? Icons.videocam_off : Icons.videocam),
+                CircleAvatar(
+                  radius: 48,
+                  backgroundColor: const Color(0xFF0098DA),
+                  child: Text(
+                    widget.peerName.isNotEmpty ? widget.peerName[0].toUpperCase() : 'T',
+                    style: const TextStyle(fontSize: 36, color: Colors.white, fontWeight: FontWeight.bold),
                   ),
-                IconButton.filledTonal(
-                  onPressed: () => setState(() => _isSpeakerOn = !_isSpeakerOn),
-                  icon: Icon(_isSpeakerOn ? Icons.volume_up : Icons.volume_down),
                 ),
-                FloatingActionButton(
-                  backgroundColor: Colors.redAccent,
-                  onPressed: _hangUp,
-                  child: const Icon(Icons.call_end, color: Colors.white),
+                const SizedBox(height: 16),
+                Text(
+                  widget.peerName,
+                  style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
+                ),
+                if (widget.peerPin.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text('PIN: ${widget.peerPin}', style: const TextStyle(color: Colors.white70)),
+                ],
+                const SizedBox(height: 10),
+                Text(
+                  _statusText == 'Terhubung' ? 'Terhubung • ${_formatDuration(_seconds)}' : _statusText,
+                  style: const TextStyle(fontSize: 15, color: Color(0xFF38BDF8)),
                 ),
               ],
             ),
-          ),
-        ],
+            Padding(
+              padding: const EdgeInsets.only(bottom: 36),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                children: [
+                  IconButton(
+                    iconSize: 30,
+                    color: _muted ? Colors.amber : Colors.white,
+                    icon: Icon(_muted ? Icons.mic_off_rounded : Icons.mic_rounded),
+                    onPressed: () => setState(() => _muted = !_muted),
+                  ),
+                  FloatingActionButton(
+                    backgroundColor: Colors.redAccent,
+                    onPressed: _hangup,
+                    child: const Icon(Icons.call_end_rounded, color: Colors.white),
+                  ),
+                  IconButton(
+                    iconSize: 30,
+                    color: _speakerOn ? Colors.white : Colors.white54,
+                    icon: Icon(_speakerOn ? Icons.volume_up_rounded : Icons.volume_down_rounded),
+                    onPressed: () => setState(() => _speakerOn = !_speakerOn),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

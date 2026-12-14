@@ -515,16 +515,23 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () async {
                 if (titleCtrl.text.trim().isEmpty || msgCtrl.text.trim().isEmpty) return;
                 Navigator.pop(ctx);
-                await _chatService.updateServerNotice(
-                  badge: badgeCtrl.text,
-                  title: titleCtrl.text,
-                  message: msgCtrl.text,
-                  active: isActive,
-                );
-                if (!mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Pemberitahuan server diperbarui.')),
-                );
+                try {
+                  await _chatService.updateServerNotice(
+                    badge: badgeCtrl.text,
+                    title: titleCtrl.text,
+                    message: msgCtrl.text,
+                    active: isActive,
+                  );
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Pemberitahuan server diperbarui.')),
+                  );
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(e.toString())),
+                  );
+                }
               },
               child: const Text('Simpan'),
             ),
@@ -580,13 +587,14 @@ class _HomeScreenState extends State<HomeScreen> {
                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
                     ),
                   ),
-                  IconButton(
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(),
-                    icon: const Icon(Icons.edit_notifications_rounded, size: 18, color: Color(0xFF0098DA)),
-                    tooltip: 'Edit Pemberitahuan Server',
-                    onPressed: () => _showManageServerNoticeDialog(notice),
-                  ),
+                  if (_chatService.canManageServerNotice)
+                    IconButton(
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      icon: const Icon(Icons.edit_notifications_rounded, size: 18, color: Color(0xFF0098DA)),
+                      tooltip: 'Edit Pemberitahuan Server',
+                      onPressed: () => _showManageServerNoticeDialog(notice),
+                    ),
                 ],
               ),
               if (message.isNotEmpty) ...[
@@ -814,16 +822,18 @@ class _HomeScreenState extends State<HomeScreen> {
             onChanged: (val) => appThemeService.setDarkMode(val),
           ),
         ),
-        const SizedBox(height: 8),
-        Card(
-          child: ListTile(
-            leading: const Icon(Icons.campaign_rounded, color: Color(0xFFF27624)),
-            title: const Text('Pemberitahuan Server'),
-            subtitle: const Text('Atur info global yang tampil di semua aplikasi'),
-            trailing: const Icon(Icons.chevron_right_rounded),
-            onTap: () => _showManageServerNoticeDialog(null),
+        if (_chatService.canManageServerNotice) ...[
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.campaign_rounded, color: Color(0xFFF27624)),
+              title: const Text('Pemberitahuan Server'),
+              subtitle: const Text('Atur info global yang tampil di semua aplikasi (Khusus Akun Anda)'),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _showManageServerNoticeDialog(null),
+            ),
           ),
-        ),
+        ],
         const SizedBox(height: 16),
         ElevatedButton.icon(
           onPressed: () async {
