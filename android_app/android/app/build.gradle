@@ -23,7 +23,7 @@ def hasReleaseKeystore = file("release-keystore.jks").exists() &&
 
 android {
     namespace = "com.bbmlokal.classic"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
