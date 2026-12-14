@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.tau.classic"
-    compileSdk = 36
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
