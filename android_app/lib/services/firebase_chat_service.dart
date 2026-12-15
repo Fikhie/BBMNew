@@ -192,7 +192,6 @@ class FirebaseChatService {
     }
 
     if (!accept) {
-      // Ditolak: hapus permintaan masuk dan hapus entri pending di kontak pengirim.
       await _db.ref().update({
         'contact_requests/$currentUid/$cleanReqUid': null,
         'contacts/$cleanReqUid/$currentUid': null,
@@ -265,6 +264,63 @@ class FirebaseChatService {
     });
   }
 
+  // Ringkasan pesan terakhir & status sudah dibaca ('R' / 'D') untuk tampilan menu Chat.
+  Stream<Map<String, dynamic>?> streamChatSummary(String peerUid) {
+    if (currentUid.isEmpty || peerUid.trim().isEmpty) {
+      return Stream.value(null);
+    }
+    final chatId = buildChatId(currentUid, peerUid.trim());
+    return _chatsRef.child(chatId).onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
+        return null;
+      }
+      final root = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final metaMap = root['meta'] is Map
+          ? Map<dynamic, dynamic>.from(root['meta'] as Map)
+          : <dynamic, dynamic>{};
+
+      String lastMessage = (metaMap['lastMessage'] ?? '').toString();
+      String lastSenderUid = (metaMap['lastSenderUid'] ?? '').toString();
+      String readStatus = (metaMap['lastStatus'] ?? '').toString();
+      int updatedAt = (metaMap['updatedAt'] is int) ? metaMap['updatedAt'] as int : 0;
+
+      if (root['messages'] is Map) {
+        final msgsRaw = Map<dynamic, dynamic>.from(root['messages'] as Map);
+        Map<String, dynamic>? latestMsg;
+        int latestTs = -1;
+        for (final entry in msgsRaw.entries) {
+          if (entry.value is! Map) continue;
+          final msg = Map<String, dynamic>.from(entry.value as Map);
+          final ts = (msg['timestamp'] is int) ? msg['timestamp'] as int : 0;
+          if (ts >= latestTs) {
+            latestTs = ts;
+            latestMsg = msg;
+          }
+        }
+        if (latestMsg != null) {
+          final msgText = (latestMsg['text'] ?? '').toString();
+          if (msgText.isNotEmpty) lastMessage = msgText;
+          lastSenderUid = (latestMsg['senderUid'] ?? lastSenderUid).toString();
+          readStatus = (latestMsg['status'] ?? (readStatus.isEmpty ? 'D' : readStatus)).toString();
+          if (latestTs > 0) updatedAt = latestTs;
+        }
+      }
+
+      if (lastMessage.isEmpty && lastSenderUid.isEmpty && readStatus.isEmpty) {
+        return null;
+      }
+
+      return {
+        'lastMessage': lastMessage,
+        'lastSenderUid': lastSenderUid,
+        'isSentByMe': lastSenderUid == currentUid,
+        'status': readStatus.isEmpty ? 'D' : readStatus,
+        'isRead': readStatus.toUpperCase() == 'R',
+        'updatedAt': updatedAt,
+      };
+    });
+  }
+
   Future<void> sendMessage({
     required String peerUid,
     required String text,
@@ -299,6 +355,7 @@ class FirebaseChatService {
     await _chatsRef.child(chatId).child('meta').set({
       'lastMessage': bodyText,
       'lastSenderUid': currentUid,
+      'lastStatus': 'D',
       'updatedAt': ServerValue.timestamp,
     });
   }
@@ -333,6 +390,9 @@ class FirebaseChatService {
     final chatId = buildChatId(currentUid, peerUid.trim());
     await _chatsRef.child(chatId).child('messages').child(messageId).update({
       'status': 'R',
+    });
+    await _chatsRef.child(chatId).child('meta').update({
+      'lastStatus': 'R',
     });
   }
 
@@ -539,6 +599,24 @@ class FirebaseChatService {
       throw Exception('UID kontak tidak valid.');
     }
     await _contactsRef.child(cleanUid).remove();
+  }
+
+  Future<void> deleteMultipleChats(Iterable<String> peerUids) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final uniquePeers = peerUids
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    if (uniquePeers.isEmpty) return;
+
+    final updates = <String, dynamic>{};
+    for (final peerUid in uniquePeers) {
+      final chatId = buildChatId(currentUid, peerUid);
+      updates['chats/$chatId'] = null;
+    }
+    await _db.ref().update(updates);
   }
 
   Future<void> deleteChat(String peerUid) async {

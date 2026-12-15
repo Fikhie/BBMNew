@@ -12,6 +12,7 @@ import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
+import 'contact_request_confirm_helper.dart';
 import 'group_chat_screen.dart';
 import 'pin_barcode_screen.dart';
 
@@ -36,11 +37,76 @@ class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription<DatabaseEvent>? _callSub;
   String? _lastPromptedCallId;
 
+  // Mode pilih banyak chat di menu Chat (aktif setelah tekan lama)
+  final Set<String> _selectedChatUids = {};
+  bool _isDeletingChats = false;
+
+  bool get _isChatSelectionMode => _selectedIndex == 0 && _selectedChatUids.isNotEmpty;
+
   @override
   void initState() {
     super.initState();
     _loadProfile();
     _listenIncomingCalls();
+  }
+
+  void _toggleChatSelection(String uid) {
+    if (uid.trim().isEmpty || _isDeletingChats) return;
+    setState(() {
+      if (_selectedChatUids.contains(uid)) {
+        _selectedChatUids.remove(uid);
+      } else {
+        _selectedChatUids.add(uid);
+      }
+    });
+  }
+
+  void _clearChatSelection() {
+    if (_selectedChatUids.isEmpty) return;
+    setState(() {
+      _selectedChatUids.clear();
+    });
+  }
+
+  Future<void> _deleteSelectedChats() async {
+    if (_selectedChatUids.isEmpty || _isDeletingChats) return;
+    final targets = _selectedChatUids.toList();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Chat'),
+        content: Text('Hapus ${targets.length} riwayat chat terpilih?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() => _isDeletingChats = true);
+    try {
+      await _chatService.deleteMultipleChats(targets);
+      if (!mounted) return;
+      _clearChatSelection();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${targets.length} chat berhasil dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus chat: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isDeletingChats = false);
+    }
   }
 
   void _listenIncomingCalls() {
@@ -217,10 +283,13 @@ class _HomeScreenState extends State<HomeScreen> {
               if (pin.isEmpty) return;
               Navigator.pop(ctx);
               try {
-                await _chatService.addContactByPin(pin);
+                final statusRes = await _chatService.addContactByPin(pin);
                 if (!mounted) return;
+                final msg = statusRes == 'accepted'
+                    ? 'Kontak sudah berteman.'
+                    : 'Permintaan dikirim — muncul di kontak dengan status Pending.';
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Kontak berhasil ditambahkan.')),
+                  SnackBar(content: Text(msg)),
                 );
               } catch (e) {
                 if (!mounted) return;
@@ -436,90 +505,111 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _confirmDeleteChat(String peerUid, String peerName) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Chat'),
-        content: Text('Hapus seluruh riwayat chat dengan "$peerName"?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-    try {
-      await _chatService.deleteChat(peerUid);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Riwayat chat dengan "$peerName" dihapus.')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menghapus chat: $e')),
-      );
-    }
-  }
-
+  // Tampilan kontak di menu Chat:
+  // - Tanpa PIN dan tanpa "Aktif di tau", diganti ringkasan pesan yang dikirim.
+  // - Sebelah kanan menampilkan status sudah dibaca ("Dibaca" / "Belum dibaca").
+  // - Menu hapus tidak tampil langsung; baru muncul saat ditekan lama untuk centang beberapa chat & hapus di atas.
   Widget _buildChatTab() {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _chatService.streamContacts(),
       builder: (context, snapshot) {
         final contacts = snapshot.data ?? [];
-        if (contacts.isEmpty) {
-          return const Center(
-            child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN atau QR.'),
-          );
-        }
-        return ListView.separated(
-          itemCount: contacts.length,
-          separatorBuilder: (_, __) => const Divider(height: 1),
-          itemBuilder: (context, index) {
-            final c = contacts[index];
-            final name = (c['name'] ?? 'Kontak').toString();
-            final pin = (c['pin'] ?? '').toString();
-            final peerUid = (c['uid'] ?? '').toString();
-            final photoB64 = (c['photoBase64'] ?? '').toString();
-            final sub = (c['statusMessage'] ?? 'PIN: $pin').toString();
-            return ListTile(
-              leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 22),
-              title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text('$sub  •  PIN: $pin', maxLines: 1, overflow: TextOverflow.ellipsis),
-              onLongPress: () => _confirmDeleteChat(peerUid, name),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
-                    tooltip: 'Hapus Chat',
-                    onPressed: () => _confirmDeleteChat(peerUid, name),
-                  ),
-                  const Icon(Icons.chevron_right_rounded),
-                ],
-              ),
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ChatScreen(
-                      peerUid: peerUid,
-                      peerName: name,
-                      peerPin: pin,
+        return Column(
+          children: [
+            ContactRequestConfirmHelper.buildIncomingRequestsBanner(
+              context: context,
+              chatService: _chatService,
+            ),
+            Expanded(
+              child: contacts.isEmpty
+                  ? const Center(
+                      child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN atau QR.'),
+                    )
+                  : ListView.separated(
+                      itemCount: contacts.length,
+                      separatorBuilder: (_, __) => const Divider(height: 1),
+                      itemBuilder: (context, index) {
+                        final c = contacts[index];
+                        final name = (c['name'] ?? 'Kontak').toString();
+                        final pin = (c['pin'] ?? '').toString();
+                        final peerUid = (c['uid'] ?? '').toString();
+                        final photoB64 = (c['photoBase64'] ?? '').toString();
+                        final isChecked = _selectedChatUids.contains(peerUid);
+
+                        return StreamBuilder<Map<String, dynamic>?>(
+                          stream: _chatService.streamChatSummary(peerUid),
+                          builder: (context, summarySnap) {
+                            final summary = summarySnap.data;
+                            final lastMessage = (summary?['lastMessage'] ?? '').toString().trim();
+                            final isSentByMe = summary?['isSentByMe'] == true;
+                            final isRead = summary?['isRead'] == true;
+
+                            final messageSummary = lastMessage.isNotEmpty
+                                ? (isSentByMe ? 'Anda: $lastMessage' : lastMessage)
+                                : 'Belum ada pesan dikirim';
+
+                            String readText;
+                            Color readColor;
+                            if (lastMessage.isEmpty) {
+                              readText = '';
+                              readColor = Colors.grey;
+                            } else if (isSentByMe) {
+                              readText = isRead ? 'Dibaca' : 'Belum dibaca';
+                              readColor = isRead ? const Color(0xFF0098DA) : Colors.grey;
+                            } else {
+                              readText = isRead ? 'Dibaca' : 'Belum dibaca';
+                              readColor = isRead ? const Color(0xFF0098DA) : const Color(0xFFF27624);
+                            }
+
+                            return ListTile(
+                              selected: isChecked,
+                              leading: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_isChatSelectionMode)
+                                    Checkbox(
+                                      value: isChecked,
+                                      onChanged: (_) => _toggleChatSelection(peerUid),
+                                    ),
+                                  _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 22),
+                                ],
+                              ),
+                              title: Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+                              subtitle: Text(messageSummary, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              trailing: readText.isEmpty
+                                  ? null
+                                  : Text(
+                                      readText,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: readColor,
+                                      ),
+                                    ),
+                              onLongPress: () => _toggleChatSelection(peerUid),
+                              onTap: () {
+                                if (_isChatSelectionMode) {
+                                  _toggleChatSelection(peerUid);
+                                } else {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ChatScreen(
+                                        peerUid: peerUid,
+                                        peerName: name,
+                                        peerPin: pin,
+                                      ),
+                                    ),
+                                  );
+                                }
+                              },
+                            );
+                          },
+                        );
+                      },
                     ),
-                  ),
-                );
-              },
-            );
-          },
+            ),
+          ],
         );
       },
     );
@@ -580,7 +670,6 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
   }
-
 
   void _showManageServerNoticeDialog(Map<String, dynamic>? current) {
     final badgeCtrl = TextEditingController(text: (current?['badge'] ?? 'SERVER').toString());
@@ -816,6 +905,10 @@ class _HomeScreenState extends State<HomeScreen> {
         final contacts = snapshot.data ?? [];
         return Column(
           children: [
+            ContactRequestConfirmHelper.buildIncomingRequestsBanner(
+              context: context,
+              chatService: _chatService,
+            ),
             Padding(
               padding: const EdgeInsets.all(12),
               child: Row(
@@ -855,10 +948,36 @@ class _HomeScreenState extends State<HomeScreen> {
                         final pin = (c['pin'] ?? '').toString();
                         final peerUid = (c['uid'] ?? '').toString();
                         final photoB64 = (c['photoBase64'] ?? '').toString();
+                        final isPending = c['isPending'] == true ||
+                            (c['friendStatus'] ?? '').toString().toLowerCase() == 'pending';
+
                         return ListTile(
                           leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 20),
-                          title: Text(name),
-                          subtitle: Text('PIN: $pin'),
+                          title: Row(
+                            children: [
+                              Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
+                              if (isPending) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF27624).withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: const Color(0xFFF27624)),
+                                  ),
+                                  child: const Text(
+                                    'Pending',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFFF27624),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          subtitle: Text(isPending ? 'Menunggu konfirmasi  •  PIN: $pin' : 'PIN: $pin'),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -1019,40 +1138,62 @@ class _HomeScreenState extends State<HomeScreen> {
     final titles = ['tau — Chat', 'tau — Group', 'tau — Status', 'tau — Kontak', 'tau — Me'];
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(titles[_selectedIndex]),
-        actions: [
-          IconButton(
-            icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
-            tooltip: isDark ? 'Ganti ke Mode Putih' : 'Ganti ke Mode Gelap',
-            onPressed: () => appThemeService.toggleTheme(),
-          ),
-          if (_selectedIndex == 0 || _selectedIndex == 3)
-            IconButton(
-              icon: const Icon(Icons.person_add_alt_1_rounded),
-              tooltip: 'Tambah Kontak',
-              onPressed: _showAddContactDialog,
+      appBar: _isChatSelectionMode
+          ? AppBar(
+              leading: IconButton(
+                icon: const Icon(Icons.close_rounded),
+                tooltip: 'Batal pilih',
+                onPressed: _isDeletingChats ? null : _clearChatSelection,
+              ),
+              title: Text('${_selectedChatUids.length} chat dipilih'),
+              actions: [
+                IconButton(
+                  icon: _isDeletingChats
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.delete_rounded, color: Colors.redAccent),
+                  tooltip: 'Hapus Chat Terpilih',
+                  onPressed: _isDeletingChats ? null : _deleteSelectedChats,
+                ),
+              ],
+            )
+          : AppBar(
+              title: Text(titles[_selectedIndex]),
+              actions: [
+                IconButton(
+                  icon: Icon(isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
+                  tooltip: isDark ? 'Ganti ke Mode Putih' : 'Ganti ke Mode Gelap',
+                  onPressed: () => appThemeService.toggleTheme(),
+                ),
+                if (_selectedIndex == 0 || _selectedIndex == 3)
+                  IconButton(
+                    icon: const Icon(Icons.person_add_alt_1_rounded),
+                    tooltip: 'Tambah Kontak',
+                    onPressed: _showAddContactDialog,
+                  ),
+                if (_selectedIndex == 1)
+                  IconButton(
+                    icon: const Icon(Icons.group_add_rounded),
+                    tooltip: 'Buat Grup',
+                    onPressed: _showCreateGroupDialog,
+                  ),
+                if (_selectedIndex == 2)
+                  IconButton(
+                    icon: const Icon(Icons.edit_note_rounded),
+                    tooltip: 'Update Status',
+                    onPressed: _showPostStatusDialog,
+                  ),
+                if (_selectedIndex == 4)
+                  IconButton(
+                    icon: const Icon(Icons.camera_alt_rounded),
+                    tooltip: 'Ganti Foto',
+                    onPressed: _showChangePhotoSheet,
+                  ),
+              ],
             ),
-          if (_selectedIndex == 1)
-            IconButton(
-              icon: const Icon(Icons.group_add_rounded),
-              tooltip: 'Buat Grup',
-              onPressed: _showCreateGroupDialog,
-            ),
-          if (_selectedIndex == 2)
-            IconButton(
-              icon: const Icon(Icons.edit_note_rounded),
-              tooltip: 'Update Status',
-              onPressed: _showPostStatusDialog,
-            ),
-          if (_selectedIndex == 4)
-            IconButton(
-              icon: const Icon(Icons.camera_alt_rounded),
-              tooltip: 'Ganti Foto',
-              onPressed: _showChangePhotoSheet,
-            ),
-        ],
-      ),
       body: tabs[_selectedIndex],
       bottomNavigationBar: BottomNavigationBar(
         type: BottomNavigationBarType.fixed,
@@ -1063,7 +1204,14 @@ class _HomeScreenState extends State<HomeScreen> {
         unselectedFontSize: 11,
         iconSize: 24,
         currentIndex: _selectedIndex,
-        onTap: (idx) => setState(() => _selectedIndex = idx),
+        onTap: (idx) {
+          setState(() {
+            _selectedIndex = idx;
+            if (idx != 0) {
+              _selectedChatUids.clear();
+            }
+          });
+        },
         items: const [
           BottomNavigationBarItem(
             icon: Icon(Icons.chat_bubble_outline_rounded),
