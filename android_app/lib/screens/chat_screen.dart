@@ -263,10 +263,38 @@ class _ChatScreenState extends State<ChatScreen> {
             tooltip: 'Video Call',
             onPressed: () => _openCall(true),
           ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline),
-            tooltip: 'Hapus Chat',
-            onPressed: _deleteCurrentChat,
+          PopupMenuButton<String>(
+            tooltip: 'Menu Opsi Chat',
+            icon: const Icon(Icons.arrow_drop_down_rounded, size: 28),
+            onSelected: (value) async {
+              if (value == 'ping') {
+                await _sendPing();
+              } else if (value == 'delete_chat') {
+                await _deleteCurrentChat();
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem<String>(
+                value: 'ping',
+                child: Row(
+                  children: [
+                    Icon(Icons.notifications_active_rounded, color: Color(0xFFF27624), size: 20),
+                    SizedBox(width: 10),
+                    Text('PING!!!', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ],
+                ),
+              ),
+              PopupMenuItem<String>(
+                value: 'delete_chat',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete_outline, color: Colors.redAccent, size: 20),
+                    SizedBox(width: 10),
+                    Text('Hapus Chat'),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -298,7 +326,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   });
                 }
                 if (msgs.isEmpty) {
-                  return const Center(child: Text('Mulai percakapan, kirim voice, atau tekan PING!!!'));
+                  return const Center(child: Text('Mulai percakapan, kirim voice, atau kirim PING dari menu atas.'));
                 }
                 return ListView.builder(
                   controller: _scrollCtrl,
@@ -401,15 +429,6 @@ class _ChatScreenState extends State<ChatScreen> {
             color: const Color(0xFF1A2028),
             child: Row(
               children: [
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFF27624),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  onPressed: _sendPing,
-                  child: const Text('PING!!!', style: TextStyle(fontWeight: FontWeight.bold)),
-                ),
-                const SizedBox(width: 6),
                 IconButton(
                   icon: Icon(_isRecording ? Icons.stop : Icons.mic),
                   color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA),
