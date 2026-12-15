@@ -25,11 +25,13 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     detectionSpeed: DetectionSpeed.normal,
     facing: CameraFacing.back,
     torchEnabled: false,
+    autoStart: false,
   );
 
   bool _scanMode = false;
   bool _savingScan = false;
   bool _startingCamera = false;
+  bool _cameraReady = false;
   bool _cameraPermissionDenied = false;
   String? _cameraErrorText;
   String? _lastScannedRaw;
@@ -44,16 +46,41 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_scanMode) return;
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      _scannerController.stop();
+      _safeStopCamera();
     } else if (state == AppLifecycleState.resumed && !_cameraPermissionDenied) {
-      _activateCameraScanner();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scanMode && !_cameraPermissionDenied) {
+          _activateCameraScanner();
+        }
+      });
     }
   }
 
+  Future<void> _safeStopCamera() async {
+    try {
+      await _scannerController.stop();
+    } catch (_) {}
+    if (mounted) {
+      setState(() => _cameraReady = false);
+    }
+  }
+
+  String _friendlyCameraError(Object error) {
+    final msg = error.toString().toLowerCase();
+    if (msg.contains('null object reference') || msg.contains('nullpointerexception')) {
+      return 'Kamera perangkat belum siap atau sedang dipakai aplikasi lain. Coba tutup aplikasi kamera lain lalu tekan Muat Ulang Kamera.';
+    }
+    if (msg.contains('permission')) {
+      return 'Izin kamera belum diberikan. Izinkan akses kamera untuk memindai barcode/QR.';
+    }
+    return 'Kamera tidak dapat dibuka saat ini. Silakan coba muat ulang kamera.';
+  }
+
   Future<void> _activateCameraScanner() async {
-    if (_startingCamera) return;
+    if (_startingCamera || !mounted) return;
     setState(() {
       _startingCamera = true;
+      _cameraReady = false;
       _cameraErrorText = null;
       _cameraPermissionDenied = false;
     });
@@ -67,6 +94,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         if (!mounted) return;
         setState(() {
           _startingCamera = false;
+          _cameraReady = false;
           _cameraPermissionDenied = true;
           _cameraErrorText = status.isPermanentlyDenied
               ? 'Izin kamera diblokir permanen. Buka Pengaturan aplikasi untuk mengizinkan kamera.'
@@ -75,7 +103,12 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         return;
       }
 
-      await _scannerController.stop();
+      if (!mounted || !_scanMode) return;
+      setState(() => _cameraReady = true);
+
+      await Future.delayed(const Duration(milliseconds: 150));
+      if (!mounted || !_scanMode) return;
+
       await _scannerController.start();
       if (!mounted) return;
       setState(() {
@@ -86,7 +119,8 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       if (!mounted) return;
       setState(() {
         _startingCamera = false;
-        _cameraErrorText = 'Kamera tidak dapat dibuka: $e';
+        _cameraReady = false;
+        _cameraErrorText = _friendlyCameraError(e);
       });
     }
   }
@@ -96,18 +130,22 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       _scanMode = true;
       _savingScan = false;
       _lastScannedRaw = null;
+      _cameraErrorText = null;
     });
-    await _activateCameraScanner();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scanMode) {
+        _activateCameraScanner();
+      }
+    });
   }
 
   Future<void> _switchToCodeMode() async {
-    try {
-      await _scannerController.stop();
-    } catch (_) {}
+    await _safeStopCamera();
     if (!mounted) return;
     setState(() {
       _scanMode = false;
       _savingScan = false;
+      _startingCamera = false;
       _cameraErrorText = null;
       _lastScannedRaw = null;
     });
@@ -174,6 +212,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _safeStopCamera();
     _scannerController.dispose();
     super.dispose();
   }
@@ -253,20 +292,19 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                                         : Icons.refresh_rounded,
                                   ),
                                   label: Text(
-                                    _cameraPermissionDenied ? 'Buka Pengaturan' : 'Coba Buka Kamera',
+                                    _cameraPermissionDenied ? 'Buka Pengaturan' : 'Muat Ulang Kamera',
                                   ),
                                 ),
                               ],
                             ),
                           ),
                         )
-                      else
+                      else if (_cameraReady)
                         MobileScanner(
                           controller: _scannerController,
                           onDetect: _onBarcodeDetected,
                           errorBuilder: (context, error, child) {
-                            final msg = error.errorDetails?.message ??
-                                error.errorCode.name;
+                            final rawMsg = error.errorDetails?.message ?? error.errorCode.name;
                             return Center(
                               child: Padding(
                                 padding: const EdgeInsets.all(24),
@@ -280,7 +318,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                                     ),
                                     const SizedBox(height: 12),
                                     Text(
-                                      'Kamera belum siap: $msg',
+                                      _friendlyCameraError(rawMsg),
                                       textAlign: TextAlign.center,
                                       style: const TextStyle(color: Colors.white70),
                                     ),
