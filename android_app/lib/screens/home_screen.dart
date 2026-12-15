@@ -107,7 +107,13 @@ class _HomeScreenState extends State<HomeScreen> {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
     try {
-      final snap = await FirebaseDatabase.instance.ref('users/$uid').get();
+      final db = AuthService.customDatabaseUrl.trim().isNotEmpty
+          ? FirebaseDatabase.instanceFor(
+              app: FirebaseDatabase.instance.app,
+              databaseURL: AuthService.customDatabaseUrl.trim(),
+            )
+          : FirebaseDatabase.instance;
+      final snap = await db.ref('users/$uid').get();
       if (snap.exists && snap.value != null && mounted) {
         final data = Map<dynamic, dynamic>.from(snap.value as Map);
         setState(() {
@@ -776,7 +782,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (statuses.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(24),
-                child: Center(child: Text('Belum ada pembaruan status terbaru.')),
+                child: Center(child: Text('Belum ada status aktif (24 jam) dari teman Anda.')),
               )
             else
               ...statuses.map((st) {

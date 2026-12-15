@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../services/firebase_chat_service.dart';
 
@@ -20,9 +21,82 @@ class PinBarcodeScreen extends StatefulWidget {
 
 class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
   final FirebaseChatService _chatService = FirebaseChatService();
+  MobileScannerController? _scannerController;
+
   bool _scanMode = false;
   bool _savingScan = false;
+  bool _checkingPermission = false;
+  String? _cameraError;
   String? _lastScannedRaw;
+
+  Future<void> _toggleScanMode() async {
+    if (_scanMode) {
+      await _disposeScanner();
+      if (!mounted) return;
+      setState(() {
+        _scanMode = false;
+        _savingScan = false;
+        _cameraError = null;
+        _lastScannedRaw = null;
+      });
+      return;
+    }
+
+    setState(() {
+      _checkingPermission = true;
+      _cameraError = null;
+    });
+
+    try {
+      final status = await Permission.camera.request();
+      if (!mounted) return;
+      if (!status.isGranted) {
+        setState(() {
+          _checkingPermission = false;
+          _scanMode = true;
+          _cameraError = 'Izin kamera ditolak. Aktifkan izin kamera di pengaturan aplikasi.';
+        });
+        return;
+      }
+
+      await _disposeScanner();
+      final controller = MobileScannerController(
+        detectionSpeed: DetectionSpeed.normal,
+        facing: CameraFacing.back,
+      );
+
+      setState(() {
+        _scannerController = controller;
+        _checkingPermission = false;
+        _scanMode = true;
+        _savingScan = false;
+        _lastScannedRaw = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _checkingPermission = false;
+        _scanMode = true;
+        _cameraError = 'Kamera gagal dibuka: $e';
+      });
+    }
+  }
+
+  Future<void> _disposeScanner() async {
+    final ctrl = _scannerController;
+    _scannerController = null;
+    if (ctrl != null) {
+      try {
+        await ctrl.dispose();
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    _scannerController?.dispose();
+    super.dispose();
+  }
 
   String? _extractPin(String rawInput) {
     final upper = rawInput.trim().toUpperCase();
@@ -79,6 +153,91 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
     }
   }
 
+  Widget _buildScannerBody() {
+    if (_checkingPermission) {
+      return const Center(
+        child: CircularProgressIndicator(color: Color(0xFF0098DA)),
+      );
+    }
+
+    if (_cameraError != null || _scannerController == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.videocam_off_rounded, color: Colors.redAccent, size: 48),
+              const SizedBox(height: 12),
+              Text(
+                _cameraError ?? 'Kamera tidak tersedia pada perangkat ini.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white),
+              ),
+              const SizedBox(height: 16),
+              ElevatedButton.icon(
+                onPressed: _toggleScanMode,
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Coba Lagi'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      children: [
+        Expanded(
+          child: Stack(
+            children: [
+              MobileScanner(
+                controller: _scannerController!,
+                onDetect: _onBarcodeDetected,
+                errorBuilder: (context, error, child) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.error_outline_rounded, color: Colors.redAccent, size: 44),
+                          const SizedBox(height: 10),
+                          Text(
+                            'Gagal memulai kamera (${error.errorCode.name}).\nPastikan kamera tidak sedang dipakai aplikasi lain.',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              if (_savingScan)
+                Container(
+                  color: Colors.black54,
+                  child: const Center(
+                    child: CircularProgressIndicator(color: Color(0xFF0098DA)),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Container(
+          width: double.infinity,
+          color: const Color(0xFF1E232B),
+          padding: const EdgeInsets.all(14),
+          child: const Text(
+            'Arahkan kamera ke QR / Barcode PIN teman untuk langsung menyimpan kontak.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white70),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final qrPayload = 'TAU_PIN:${widget.pin}';
@@ -91,13 +250,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
         title: Text(_scanMode ? 'Scan Barcode PIN' : 'Barcode PIN Saya'),
         actions: [
           TextButton.icon(
-            onPressed: () {
-              setState(() {
-                _scanMode = !_scanMode;
-                _savingScan = false;
-                _lastScannedRaw = null;
-              });
-            },
+            onPressed: _toggleScanMode,
             icon: Icon(
               _scanMode ? Icons.qr_code_2_rounded : Icons.qr_code_scanner_rounded,
               color: Colors.lightBlueAccent,
@@ -110,34 +263,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
         ],
       ),
       body: _scanMode
-          ? Column(
-              children: [
-                Expanded(
-                  child: Stack(
-                    children: [
-                      MobileScanner(onDetect: _onBarcodeDetected),
-                      if (_savingScan)
-                        Container(
-                          color: Colors.black54,
-                          child: const Center(
-                            child: CircularProgressIndicator(color: Color(0xFF0098DA)),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                Container(
-                  width: double.infinity,
-                  color: const Color(0xFF1E232B),
-                  padding: const EdgeInsets.all(14),
-                  child: const Text(
-                    'Arahkan kamera ke QR / Barcode PIN teman untuk langsung menyimpan kontak.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white70),
-                  ),
-                ),
-              ],
-            )
+          ? _buildScannerBody()
           : Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
