@@ -264,7 +264,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                         MobileScanner(
                           controller: _scannerController,
                           onDetect: _onBarcodeDetected,
-                          errorBuilder: (context, error) {
+                          errorBuilder: (context, error, child) {
                             final msg = error.errorDetails?.message ??
                                 error.errorCode.name;
                             return Center(
