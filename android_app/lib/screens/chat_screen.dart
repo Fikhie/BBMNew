@@ -4,13 +4,14 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_database/firebase_database.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:vibration/vibration.dart';
 import '../main.dart';
-import '../services/auth_service.dart';
 import '../services/firebase_chat_service.dart';
+import '../services/local_media_transfer_service.dart';
 import '../services/sound_service.dart';
 import 'call_screen.dart';
 import 'emoji_picker_bar.dart';
@@ -42,14 +43,20 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final FirebaseChatService _chatService = FirebaseChatService();
   final SoundService _soundService = SoundService();
+  final ImagePicker _imagePicker = ImagePicker();
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final AudioRecorder _audioRecorder = AudioRecorder();
   final AudioPlayer _audioPlayer = AudioPlayer();
   final Set<String> _seenMsgIds = {};
+  final Set<String> _markedReadIds = {};
+  final Set<String> _downloadingMsgIds = {};
+  final Map<String, String> _downloadedLocalPaths = {};
+  StreamSubscription<List<Map<String, dynamic>>>? _msgSub;
   bool _initialized = false;
   bool _isRecording = false;
   bool _showEmoji = false;
+  bool _isSending = false;
   DateTime? _recordStart;
   String? _playingMsgId;
   int _lastMsgCount = 0;
@@ -71,6 +78,15 @@ class _ChatScreenState extends State<ChatScreen> {
     _audioPlayer.onPlayerComplete.listen((_) {
       if (mounted) setState(() => _playingMsgId = null);
     });
+    _listenMessages();
+  }
+
+  void _listenMessages() {
+    final myUid = FirebaseAuth.instance.currentUser?.uid ?? _chatService.currentUid;
+    _msgSub = _chatService.streamMessages(widget.peerUid).listen((msgs) {
+      if (!mounted) return;
+      _processIncomingMessages(msgs, myUid);
+    });
   }
 
   void _scrollToBottom({bool jump = false}) {
@@ -89,13 +105,19 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  void _checkIncomingMessages(List<Map<String, dynamic>> msgs, String myUid) {
-    final ids = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
+  void _processIncomingMessages(List<Map<String, dynamic>> msgs, String myUid) {
+    final ids = msgs
+        .map((m) => (m['id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+
     if (!_initialized) {
       _seenMsgIds.addAll(ids);
       _initialized = true;
       _lastMsgCount = msgs.length;
-      _scrollToBottom(jump: true);
+      if (msgs.isNotEmpty) {
+        _scrollToBottom(jump: true);
+      }
     } else {
       if (msgs.length != _lastMsgCount) {
         _lastMsgCount = msgs.length;
@@ -120,7 +142,11 @@ class _ChatScreenState extends State<ChatScreen> {
       final id = (m['id'] ?? '').toString();
       final senderUid = (m['senderUid'] ?? '').toString();
       final status = (m['status'] ?? 'D').toString();
-      if (id.isNotEmpty && senderUid != myUid && status != 'R') {
+      if (id.isNotEmpty &&
+          senderUid != myUid &&
+          status != 'R' &&
+          !_markedReadIds.contains(id)) {
+        _markedReadIds.add(id);
         _chatService.markMessageRead(widget.peerUid, id);
       }
     }
@@ -142,41 +168,209 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _sendText({bool isPing = false}) async {
+    if (_isSending) return;
     final text = _msgCtrl.text.trim();
     if (!isPing && text.isEmpty) return;
-    if (!isPing) _msgCtrl.clear();
 
     final statusId = _pendingStatusId;
     final statusContent = _pendingStatusContent;
     final statusAuthor = _pendingStatusAuthor;
     final statusMood = _pendingStatusMood;
 
+    setState(() => _isSending = true);
     if (!isPing) {
-      setState(() {
-        _pendingStatusId = null;
-        _pendingStatusContent = null;
-        _pendingStatusAuthor = null;
-        _pendingStatusMood = null;
-      });
+      _msgCtrl.clear();
+      _pendingStatusId = null;
+      _pendingStatusContent = null;
+      _pendingStatusAuthor = null;
+      _pendingStatusMood = null;
     }
 
-    if (isPing) {
-      if (await Vibration.hasVibrator() ?? false) {
-        Vibration.vibrate(duration: 300);
+    try {
+      if (isPing) {
+        if (await Vibration.hasVibrator() ?? false) {
+          Vibration.vibrate(duration: 300);
+        }
+        await _soundService.playChatNotification(isPing: true);
       }
-      await _soundService.playChatNotification(isPing: true);
+
+      await _chatService.sendMessage(
+        peerUid: widget.peerUid,
+        text: isPing ? 'PING!!!' : text,
+        isPing: isPing,
+        replyToStatusId: isPing ? null : statusId,
+        replyToStatusContent: isPing ? null : statusContent,
+        replyToStatusAuthor: isPing ? null : statusAuthor,
+        replyToStatusMood: isPing ? null : statusMood,
+      );
+      _scrollToBottom(jump: false);
+    } catch (e) {
+      if (!mounted) return;
+      if (!isPing) {
+        _msgCtrl.text = text;
+        _msgCtrl.selection = TextSelection.collapsed(offset: text.length);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengirim pesan: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSending = false);
+      }
+    }
+  }
+
+  void _showMediaPickerSheet() {
+    if (_isSending) return;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0098DA)),
+              title: const Text('Kirim Foto dari Galeri (Tetap di HP)'),
+              subtitle: const Text('File foto tidak diunggah ke server'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndSendLocalMedia(mediaType: 'image', source: ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFFF27624)),
+              title: const Text('Ambil & Kirim Foto Kamera'),
+              subtitle: const Text('Tersimpan lokal di HP pengirim'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndSendLocalMedia(mediaType: 'image', source: ImageSource.camera);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.video_library_rounded, color: Color(0xFF0098DA)),
+              title: const Text('Kirim Video dari Galeri (Tetap di HP)'),
+              subtitle: const Text('File video tidak diunggah ke server'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndSendLocalMedia(mediaType: 'video', source: ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.videocam_rounded, color: Color(0xFFF27624)),
+              title: const Text('Rekam & Kirim Video Kamera'),
+              subtitle: const Text('Tersimpan lokal di HP pengirim'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndSendLocalMedia(mediaType: 'video', source: ImageSource.camera);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndSendLocalMedia({
+    required String mediaType,
+    required ImageSource source,
+  }) async {
+    if (_isSending) return;
+    try {
+      final XFile? picked = mediaType == 'video'
+          ? await _imagePicker.pickVideo(source: source)
+          : await _imagePicker.pickImage(source: source, imageQuality: 85);
+
+      if (picked == null) return;
+      final file = File(picked.path);
+      final exists = await file.exists();
+      final sizeBytes = exists ? await file.length() : 0;
+      final fileName = picked.name.trim().isNotEmpty
+          ? picked.name.trim()
+          : picked.path.split(Platform.pathSeparator).last;
+
+      String thumbB64 = '';
+      if (mediaType == 'image' && exists) {
+        thumbB64 = await LocalMediaTransferService.buildImageThumbnailBase64(picked.path);
+      }
+
+      final caption = _msgCtrl.text.trim();
+      setState(() => _isSending = true);
+      if (caption.isNotEmpty) _msgCtrl.clear();
+
+      await _chatService.sendMessage(
+        peerUid: widget.peerUid,
+        text: caption,
+        mediaType: mediaType,
+        mediaName: fileName,
+        senderLocalPath: picked.path,
+        mediaSizeBytes: sizeBytes,
+        mediaThumbBase64: thumbB64,
+      );
+
+      if (!mounted) return;
+      _scrollToBottom(jump: false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '${mediaType == 'video' ? 'Video' : 'Foto'} "$fileName" siap dikirim (file tetap di HP Anda, tidak ke server).',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyiapkan media: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSending = false);
+      }
+    }
+  }
+
+  Future<void> _downloadOrOpenMedia({
+    required String msgId,
+    required String mediaType,
+    required String mediaName,
+    required String senderLocalPath,
+    required String thumbBase64,
+  }) async {
+    if (_downloadingMsgIds.contains(msgId)) return;
+
+    final cachedPath = _downloadedLocalPaths[msgId] ??
+        await LocalMediaTransferService.getSavedLocalPath(msgId);
+
+    if (cachedPath != null && await File(cachedPath).exists()) {
+      await OpenFilex.open(cachedPath);
+      return;
     }
 
-    await _chatService.sendMessage(
-      peerUid: widget.peerUid,
-      text: isPing ? 'PING!!!' : text,
-      isPing: isPing,
-      replyToStatusId: isPing ? null : statusId,
-      replyToStatusContent: isPing ? null : statusContent,
-      replyToStatusAuthor: isPing ? null : statusAuthor,
-      replyToStatusMood: isPing ? null : statusMood,
-    );
-    _scrollToBottom(jump: false);
+    setState(() => _downloadingMsgIds.add(msgId));
+    try {
+      final savedPath = await LocalMediaTransferService.downloadToDeviceStorage(
+        msgId: msgId,
+        mediaType: mediaType,
+        mediaName: mediaName,
+        senderLocalPath: senderLocalPath,
+        thumbBase64: thumbBase64,
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloadedLocalPaths[msgId] = savedPath;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Tersimpan langsung di HP: $savedPath')),
+      );
+      await OpenFilex.open(savedPath);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengunduh ke HP: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _downloadingMsgIds.remove(msgId));
+      }
+    }
   }
 
   Future<void> _toggleVoiceNote() async {
@@ -192,13 +386,20 @@ class _ChatScreenState extends State<ChatScreen> {
       if (path != null && File(path).existsSync()) {
         final bytes = await File(path).readAsBytes();
         final b64 = base64Encode(bytes);
-        await _chatService.sendMessage(
-          peerUid: widget.peerUid,
-          text: 'Pesan suara (${sec}s)',
-          audioBase64: b64,
-          audioDurationSec: sec,
-        );
-        _scrollToBottom(jump: false);
+        try {
+          await _chatService.sendMessage(
+            peerUid: widget.peerUid,
+            text: 'Pesan suara (${sec}s)',
+            audioBase64: b64,
+            audioDurationSec: sec,
+          );
+          _scrollToBottom(jump: false);
+        } catch (e) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Gagal mengirim voice note: $e')),
+          );
+        }
       }
     } else {
       final hasPerm = await _audioRecorder.hasPermission();
@@ -247,6 +448,133 @@ class _ChatScreenState extends State<ChatScreen> {
           peerPin: widget.peerPin,
           isVideo: isVideo,
         ),
+      ),
+    );
+  }
+
+  Widget _buildMediaAttachmentCard({
+    required String msgId,
+    required String mediaType,
+    required String mediaName,
+    required String senderLocalPath,
+    required int mediaSizeBytes,
+    required String thumbBase64,
+    required bool isMe,
+    required bool isDark,
+  }) {
+    final isVideo = mediaType == 'video';
+    final isDownloading = _downloadingMsgIds.contains(msgId);
+    final savedLocal = _downloadedLocalPaths[msgId];
+    final sizeLabel = LocalMediaTransferService.formatBytes(mediaSizeBytes);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: isMe
+            ? Colors.black.withOpacity(0.18)
+            : (isDark ? const Color(0xFF181E27) : const Color(0xFFF1F5F9)),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isMe ? Colors.white24 : (isDark ? Colors.white12 : Colors.black12),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (thumbBase64.isNotEmpty) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.memory(
+                base64Decode(thumbBase64),
+                height: 140,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+          Row(
+            children: [
+              Icon(
+                isVideo ? Icons.videocam_rounded : Icons.image_rounded,
+                size: 22,
+                color: isMe ? Colors.white : const Color(0xFF0098DA),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      mediaName.isNotEmpty ? mediaName : (isVideo ? 'Video' : 'Foto'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 13,
+                        color: isMe ? Colors.white : (isDark ? Colors.white : const Color(0xFF12161C)),
+                      ),
+                    ),
+                    Text(
+                      '$sizeLabel • Tanpa server (lokal ke HP)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isMe ? Colors.white70 : (isDark ? Colors.white60 : Colors.black54),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                foregroundColor: isMe ? Colors.white : const Color(0xFF0098DA),
+              ),
+              icon: isDownloading
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      (isMe && senderLocalPath.isNotEmpty) || savedLocal != null
+                          ? Icons.folder_open_rounded
+                          : Icons.download_rounded,
+                      size: 16,
+                    ),
+              label: Text(
+                isDownloading
+                    ? 'Menyimpan...'
+                    : ((isMe && senderLocalPath.isNotEmpty) || savedLocal != null
+                        ? 'Buka di HP'
+                        : 'Download ke HP'),
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              onPressed: isDownloading
+                  ? null
+                  : () => _downloadOrOpenMedia(
+                        msgId: msgId,
+                        mediaType: mediaType,
+                        mediaName: mediaName,
+                        senderLocalPath: isMe && senderLocalPath.isNotEmpty
+                            ? senderLocalPath
+                            : (savedLocal ?? senderLocalPath),
+                        thumbBase64: thumbBase64,
+                      ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -388,6 +716,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _msgSub?.cancel();
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     _audioRecorder.dispose();
@@ -397,7 +726,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    final myUid = FirebaseAuth.instance.currentUser?.uid ?? _chatService.currentUid;
     final isDark = appThemeService.isDarkMode;
     final chatBg = isDark ? const Color(0xFF0F1318) : const Color(0xFFEAF0F6);
     final peerBubble = isDark ? const Color(0xFF232A35) : Colors.white;
@@ -434,10 +763,18 @@ class _ChatScreenState extends State<ChatScreen> {
               child: StreamBuilder<List<Map<String, dynamic>>>(
                 stream: _chatService.streamMessages(widget.peerUid),
                 builder: (context, snapshot) {
-                  final msgs = snapshot.data ?? [];
-                  if (msgs.isNotEmpty) {
-                    _checkIncomingMessages(msgs, myUid);
+                  if (snapshot.hasError) {
+                    return Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Text(
+                          'Gagal memuat pesan: ${snapshot.error}',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    );
                   }
+                  final msgs = snapshot.data ?? [];
                   if (msgs.isEmpty) {
                     return const Center(
                       child: Text('Mulai obrolan atau kirim PING!!! ke kontak tau.'),
@@ -462,6 +799,19 @@ class _ChatScreenState extends State<ChatScreen> {
                       final replyStatusAuthor = (m['replyToStatusAuthor'] ?? '').toString().trim();
                       final replyStatusMood = (m['replyToStatusMood'] ?? '').toString().trim();
                       final hasStatusQuote = replyStatusId.isNotEmpty || replyStatusContent.isNotEmpty;
+
+                      final mediaType = (m['mediaType'] ?? '').toString().trim().toLowerCase();
+                      final isMediaMsg = type == 'image' ||
+                          type == 'video' ||
+                          mediaType == 'image' ||
+                          mediaType == 'video';
+                      final effectiveMediaType = mediaType.isNotEmpty ? mediaType : type;
+                      final mediaName = (m['mediaName'] ?? '').toString().trim();
+                      final senderLocalPath = (m['senderLocalPath'] ?? '').toString().trim();
+                      final mediaSizeBytes = (m['mediaSizeBytes'] is int)
+                          ? m['mediaSizeBytes'] as int
+                          : int.tryParse((m['mediaSizeBytes'] ?? '0').toString()) ?? 0;
+                      final thumbBase64 = (m['mediaThumbBase64'] ?? '').toString().trim();
 
                       return Align(
                         alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
@@ -489,6 +839,17 @@ class _ChatScreenState extends State<ChatScreen> {
                                   isMe: isMe,
                                   isDark: isDark,
                                 ),
+                              if (isMediaMsg)
+                                _buildMediaAttachmentCard(
+                                  msgId: msgId,
+                                  mediaType: effectiveMediaType,
+                                  mediaName: mediaName,
+                                  senderLocalPath: senderLocalPath,
+                                  mediaSizeBytes: mediaSizeBytes,
+                                  thumbBase64: thumbBase64,
+                                  isMe: isMe,
+                                  isDark: isDark,
+                                ),
                               if (type == 'voice' && audioB64.isNotEmpty)
                                 InkWell(
                                   onTap: () => _playVoice(msgId, audioB64),
@@ -509,13 +870,13 @@ class _ChatScreenState extends State<ChatScreen> {
                                     ],
                                   ),
                                 )
-                              else
+                              else if (!isMediaMsg || text.isNotEmpty)
                                 Text(
                                   text,
                                   style: TextStyle(
                                     color: (isPing || isMe) ? Colors.white : peerTextColor,
                                     fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
-                                    fontSize: isPing ? 16 : 14,
+                                    fontSize: isPing ? 16 : (isMediaMsg ? 13 : 14),
                                   ),
                                 ),
                               if (isMe) ...[
@@ -550,19 +911,25 @@ class _ChatScreenState extends State<ChatScreen> {
                       setState(() => _showEmoji = !_showEmoji);
                     },
                   ),
+                  IconButton(
+                    icon: const Icon(Icons.attach_file_rounded, color: Color(0xFF0098DA)),
+                    tooltip: 'Kirim Foto / Video (Lokal ke HP)',
+                    onPressed: _isSending ? null : _showMediaPickerSheet,
+                  ),
                   ElevatedButton(
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFFF27624),
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                     ),
-                    onPressed: () => _sendText(isPing: true),
+                    onPressed: _isSending ? null : () => _sendText(isPing: true),
                     child: const Text('PING!!!', style: TextStyle(fontWeight: FontWeight.bold)),
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: TextField(
                       controller: _msgCtrl,
+                      onSubmitted: (_) => _sendText(isPing: false),
                       onTap: () {
                         if (_showEmoji) setState(() => _showEmoji = false);
                       },
@@ -584,7 +951,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   IconButton(
                     icon: const Icon(Icons.send_rounded, color: Color(0xFF0098DA)),
-                    onPressed: () => _sendText(isPing: false),
+                    onPressed: _isSending ? null : () => _sendText(isPing: false),
                   ),
                 ],
               ),
