@@ -34,103 +34,13 @@ class _HomeScreenState extends State<HomeScreen> {
   String _myStatus = 'Aktif di tau';
   String _myPhotoBase64 = '';
   StreamSubscription<DatabaseEvent>? _callSub;
-  StreamSubscription<List<Map<String, dynamic>>>? _contactReqSub;
   String? _lastPromptedCallId;
-  String? _activeRequestDialogUid;
 
   @override
   void initState() {
     super.initState();
     _loadProfile();
     _listenIncomingCalls();
-    _listenIncomingContactRequests();
-  }
-
-  void _listenIncomingContactRequests() {
-    _contactReqSub = _chatService.streamIncomingContactRequests().listen((requests) {
-      if (!mounted || requests.isEmpty) return;
-      final req = requests.first;
-      final reqUid = (req['requesterUid'] ?? '').toString().trim();
-      if (reqUid.isEmpty || _activeRequestDialogUid == reqUid) return;
-
-      _activeRequestDialogUid = reqUid;
-      final reqName = (req['requesterName'] ?? 'Pengguna tau').toString();
-      final reqPin = (req['requesterPin'] ?? '').toString();
-      final reqPhoto = (req['requesterPhotoBase64'] ?? '').toString();
-
-      _soundService.playChatNotification(isPing: false);
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Permintaan Kontak Baru'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildAvatarWidget(name: reqName, photoBase64: reqPhoto, radius: 30),
-              const SizedBox(height: 10),
-              Text(
-                reqName,
-                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                textAlign: TextAlign.center,
-              ),
-              if (reqPin.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text('PIN: $reqPin', style: const TextStyle(fontSize: 12)),
-              ],
-              const SizedBox(height: 8),
-              const Text(
-                'Ingin menerima pertemanan ini? Jika diterima, kontak akan muncul di daftar kontak kedua akun.',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                Navigator.pop(ctx);
-                _activeRequestDialogUid = null;
-                try {
-                  await _chatService.respondContactRequest(requesterUid: reqUid, accept: false);
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Permintaan kontak dari "$reqName" ditolak.')),
-                  );
-                } catch (e) {
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Gagal memproses permintaan: $e')),
-                  );
-                }
-              },
-              child: const Text('Tolak', style: TextStyle(color: Colors.redAccent)),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                Navigator.pop(ctx);
-                _activeRequestDialogUid = null;
-                try {
-                  await _chatService.respondContactRequest(requesterUid: reqUid, accept: true);
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Anda dan "$reqName" sekarang berteman.')),
-                  );
-                } catch (e) {
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Gagal menerima kontak: $e')),
-                  );
-                }
-              },
-              child: const Text('Terima'),
-            ),
-          ],
-        ),
-      ).whenComplete(() {
-        _activeRequestDialogUid = null;
-      });
-    });
   }
 
   void _listenIncomingCalls() {
@@ -196,24 +106,16 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadProfile() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
-    try {
-      final snap = await FirebaseDatabase.instance.ref('users/$uid').get();
-      if (snap.exists && snap.value != null && mounted) {
-        final data = Map<dynamic, dynamic>.from(snap.value as Map);
-        setState(() {
-          _myName = (data['name'] ??
-                  _authService.currentUser?.email ??
-                  'Pengguna tau')
-              .toString();
-          final savedPin = (data['pin'] ?? '').toString().trim().toUpperCase();
-          if (savedPin.isNotEmpty) {
-            _myPin = savedPin;
-          }
-          _myStatus = (data['statusMessage'] ?? 'Aktif di tau').toString();
-          _myPhotoBase64 = (data['photoBase64'] ?? '').toString();
-        });
-      }
-    } catch (_) {}
+    final snap = await FirebaseDatabase.instance.ref('users/$uid').get();
+    if (snap.exists && snap.value != null && mounted) {
+      final data = Map<dynamic, dynamic>.from(snap.value as Map);
+      setState(() {
+        _myName = (data['name'] ?? _authService.currentUser?.email ?? 'Pengguna tau').toString();
+        _myPin = (data['pin'] ?? 'TAU000001').toString();
+        _myStatus = (data['statusMessage'] ?? 'Aktif di tau').toString();
+        _myPhotoBase64 = (data['photoBase64'] ?? '').toString();
+      });
+    }
   }
 
   Future<void> _pickAndSavePhoto(ImageSource source) async {
@@ -311,20 +213,14 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ElevatedButton(
             onPressed: () async {
-              final pin = pinCtrl.text.trim().toUpperCase();
+              final pin = pinCtrl.text.trim();
               if (pin.isEmpty) return;
               Navigator.pop(ctx);
               try {
-                final result = await _chatService.addContactByPin(pin);
+                await _chatService.addContactByPin(pin);
                 if (!mounted) return;
-                String msg = 'Permintaan kontak dikirim. Kontak akan muncul setelah diterima.';
-                if (result == 'already_friends') {
-                  msg = 'Pengguna dengan PIN ini sudah ada di daftar kontak Anda.';
-                } else if (result == 'already_sent') {
-                  msg = 'Permintaan kontak ke PIN ini sudah dikirim dan menunggu persetujuan.';
-                }
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(msg)),
+                  const SnackBar(content: Text('Kontak berhasil ditambahkan.')),
                 );
               } catch (e) {
                 if (!mounted) return;
@@ -333,7 +229,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               }
             },
-            child: const Text('Kirim Permintaan'),
+            child: const Text('Tambah'),
           ),
         ],
       ),
@@ -581,7 +477,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final contacts = snapshot.data ?? [];
         if (contacts.isEmpty) {
           return const Center(
-            child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN dan terima permintaan pertemanan.'),
+            child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN atau QR.'),
           );
         }
         return ListView.separated(
@@ -913,93 +809,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildIncomingRequestsCard(bool isDark) {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamIncomingContactRequests(),
-      builder: (context, snap) {
-        final requests = snap.data ?? [];
-        if (requests.isEmpty) return const SizedBox.shrink();
-
-        return Column(
-          children: [
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF1E293B) : const Color(0xFFFFF7ED),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0xFFF27624)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Permintaan Kontak Masuk',
-                    style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFF27624)),
-                  ),
-                  const SizedBox(height: 6),
-                  ...requests.map((req) {
-                    final reqUid = (req['requesterUid'] ?? '').toString();
-                    final reqName = (req['requesterName'] ?? 'Pengguna tau').toString();
-                    final reqPin = (req['requesterPin'] ?? '').toString();
-                    final reqPhoto = (req['requesterPhotoBase64'] ?? '').toString();
-                    return ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: _buildAvatarWidget(name: reqName, photoBase64: reqPhoto, radius: 20),
-                      title: Text(reqName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text(reqPin.isNotEmpty ? 'PIN: $reqPin' : 'Ingin berteman'),
-                      trailing: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.close_rounded, color: Colors.redAccent),
-                            tooltip: 'Tolak',
-                            onPressed: () async {
-                              try {
-                                await _chatService.respondContactRequest(
-                                  requesterUid: reqUid,
-                                  accept: false,
-                                );
-                              } catch (_) {}
-                            },
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.check_circle_rounded, color: Colors.green),
-                            tooltip: 'Terima',
-                            onPressed: () async {
-                              try {
-                                await _chatService.respondContactRequest(
-                                  requesterUid: reqUid,
-                                  accept: true,
-                                );
-                                if (!mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Kontak "$reqName" diterima.')),
-                                );
-                              } catch (e) {
-                                if (!mounted) return;
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('Gagal menerima: $e')),
-                                );
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                    );
-                  }),
-                ],
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   Widget _buildContactsTab() {
-    final isDark = appThemeService.isDarkMode;
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _chatService.streamContacts(),
       builder: (context, snapshot) {
@@ -1033,7 +843,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 ],
               ),
             ),
-            _buildIncomingRequestsCard(isDark),
             Expanded(
               child: contacts.isEmpty
                   ? const Center(child: Text('Daftar kontak masih kosong.'))
@@ -1192,7 +1001,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
-    _contactReqSub?.cancel();
     _callSub?.cancel();
     super.dispose();
   }

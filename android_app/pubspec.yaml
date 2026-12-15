@@ -1,5 +1,5 @@
 name: tau_classic
-description: Aplikasi chat tau berbasis Firebase Realtime Database
+description: Aplikasi chat klasik tau dengan PIN, barcode/QR, grup, status, voice note, telpon, video call, suara notifikasi, foto profil, mode gelap/putih, auto-scroll, dan emoji kekinian.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -12,21 +12,33 @@ dependencies:
   firebase_core: ^3.6.0
   firebase_auth: ^5.3.1
   firebase_database: ^11.1.4
-  image_picker: ^1.1.2
-  image: ^4.2.0
-  open_filex: ^4.5.0
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
   path_provider: ^2.1.4
-  shared_preferences: ^2.3.2
-  record: ^5.1.2
-  audioplayers: ^6.1.0
-  vibration: ^2.0.0
   qr_flutter: ^4.1.0
   mobile_scanner: ^6.0.2
+  device_info_plus: ^11.1.0
+  vibration: ^3.1.2
+  shared_preferences: ^2.3.2
+  record: ^6.0.0
+  audioplayers: ^6.1.0
+  permission_handler: ^11.3.1
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^4.0.0
+  flutter_launcher_icons: ^0.14.1
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/app_icon_launcher.png"
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon/app_icon_launcher.png"
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/icon/
+    - assets/sounds/

@@ -26,7 +26,6 @@ class FirebaseChatService {
 
   DatabaseReference get _usersRef => _db.ref('users');
   DatabaseReference get _contactsRef => _db.ref('contacts/$currentUid');
-  DatabaseReference get _contactRequestsRef => _db.ref('contact_requests');
   DatabaseReference get _chatsRef => _db.ref('chats');
   DatabaseReference get _groupsRef => _db.ref('groups');
   DatabaseReference get _groupMessagesRef => _db.ref('group_messages');
@@ -36,27 +35,6 @@ class FirebaseChatService {
   String buildChatId(String uidA, String uidB) {
     final sorted = [uidA, uidB]..sort();
     return '${sorted[0]}_${sorted[1]}';
-  }
-
-  Future<Map<String, dynamic>?> _getCurrentUserProfile() async {
-    if (currentUid.isEmpty) return null;
-    try {
-      final snap = await _usersRef.child(currentUid).get();
-      if (snap.exists && snap.value is Map) {
-        final data = Map<String, dynamic>.from(snap.value as Map);
-        data['uid'] = currentUid;
-        return data;
-      }
-    } catch (_) {}
-    final user = _auth.currentUser;
-    if (user == null) return null;
-    return {
-      'uid': currentUid,
-      'pin': '',
-      'name': (user.displayName ?? user.email ?? 'Pengguna tau').toString(),
-      'statusMessage': 'Tersedia di tau',
-      'photoBase64': '',
-    };
   }
 
   Future<Map<String, dynamic>?> findUserByPin(String pin) async {
@@ -70,7 +48,7 @@ class FirebaseChatService {
     return data;
   }
 
-  Future<String> addContactByPin(String pin) async {
+  Future<void> addContactByPin(String pin) async {
     if (currentUid.isEmpty) {
       throw Exception('Anda belum login ke akun tau.');
     }
@@ -79,148 +57,9 @@ class FirebaseChatService {
     if (target == null) {
       throw Exception('PIN $cleanPin tidak ditemukan di server.');
     }
-<<<<<<< HEAD
-    try {
-      final target = await findUserByPin(cleanPin);
-      if (target == null) {
-        throw Exception('PIN $cleanPin tidak ditemukan di server.');
-      }
-      final targetUid = target['uid'].toString().trim();
-      if (targetUid.isEmpty) {
-        throw Exception('Data UID target tidak valid.');
-      }
-      if (targetUid == currentUid) {
-        throw Exception('Tidak dapat menambahkan PIN sendiri.');
-      }
-
-      final existingSnap = await _contactsRef.child(targetUid).get();
-      if (existingSnap.exists) {
-        return 'already_friends';
-      }
-
-      final reqSnap = await _contactRequestsRef.child(targetUid).child(currentUid).get();
-      if (reqSnap.exists && reqSnap.value is Map) {
-        final reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
-        if ((reqData['status'] ?? 'pending').toString() == 'pending') {
-          return 'already_sent';
-        }
-      }
-
-      final me = await _getCurrentUserProfile();
-      final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau').toString().trim();
-      final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
-      final myStatus = (me?['statusMessage'] ?? 'Tersedia di tau').toString();
-      final myPhoto = (me?['photoBase64'] ?? '').toString();
-
-      await _contactRequestsRef.child(targetUid).child(currentUid).set({
-        'requesterUid': currentUid,
-        'requesterPin': myPin,
-        'requesterName': myName.isEmpty ? 'Pengguna tau' : myName,
-        'requesterStatus': myStatus,
-        'requesterPhotoBase64': myPhoto,
-        'targetUid': targetUid,
-        'targetPin': (target['pin'] ?? cleanPin).toString().trim().toUpperCase(),
-        'targetName': (target['name'] ?? 'Pengguna tau').toString(),
-        'targetStatus': (target['statusMessage'] ?? 'Tersedia di tau').toString(),
-        'targetPhotoBase64': (target['photoBase64'] ?? '').toString(),
-        'status': 'pending',
-        'requestedAt': ServerValue.timestamp,
-      });
-
-      return 'sent';
-    } catch (e) {
-      throw Exception(_friendlyDbError(e));
-    }
-  }
-
-  Stream<List<Map<String, dynamic>>> streamIncomingContactRequests() {
-    if (currentUid.isEmpty) return const Stream.empty();
-    return _contactRequestsRef.child(currentUid).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = <Map<String, dynamic>>[];
-      for (final entry in raw.entries) {
-        if (entry.value is! Map) continue;
-        final item = Map<String, dynamic>.from(entry.value as Map);
-        final status = (item['status'] ?? 'pending').toString();
-        if (status != 'pending') continue;
-        final reqUid = (item['requesterUid'] ?? entry.key).toString().trim();
-        if (reqUid.isEmpty || reqUid == currentUid) continue;
-        item['requesterUid'] = reqUid;
-        list.add(item);
-      }
-      list.sort((a, b) {
-        final ta = (a['requestedAt'] is int) ? a['requestedAt'] as int : 0;
-        final tb = (b['requestedAt'] is int) ? b['requestedAt'] as int : 0;
-        return tb.compareTo(ta);
-      });
-      return list;
-    });
-  }
-
-  Future<void> respondContactRequest({
-    required String requesterUid,
-    required bool accept,
-  }) async {
-    if (currentUid.isEmpty) {
-      throw Exception('Sesi login tidak aktif.');
-    }
-    final cleanReqUid = requesterUid.trim();
-    if (cleanReqUid.isEmpty) {
-      throw Exception('UID pengirim permintaan tidak valid.');
-    }
-
-    try {
-      final reqSnap = await _contactRequestsRef.child(currentUid).child(cleanReqUid).get();
-      if (!reqSnap.exists || reqSnap.value == null) {
-        await _contactRequestsRef.child(currentUid).child(cleanReqUid).remove();
-        return;
-      }
-
-      final reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
-
-      if (!accept) {
-        await _contactRequestsRef.child(currentUid).child(cleanReqUid).remove();
-        return;
-      }
-
-      final me = await _getCurrentUserProfile();
-      final myPin = (me?['pin'] ?? reqData['targetPin'] ?? '').toString().trim().toUpperCase();
-      final myName = (me?['name'] ?? reqData['targetName'] ?? _auth.currentUser?.email ?? 'Pengguna tau').toString();
-      final myStatus = (me?['statusMessage'] ?? reqData['targetStatus'] ?? 'Tersedia di tau').toString();
-      final myPhoto = (me?['photoBase64'] ?? reqData['targetPhotoBase64'] ?? '').toString();
-
-      final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
-      final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
-      final reqStatus = (reqData['requesterStatus'] ?? 'Tersedia di tau').toString();
-      final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
-
-      await _db.ref().update({
-        'contacts/$currentUid/$cleanReqUid': {
-          'uid': cleanReqUid,
-          'pin': reqPin,
-          'name': reqName,
-          'statusMessage': reqStatus,
-          'photoBase64': reqPhoto,
-          'addedAt': ServerValue.timestamp,
-        },
-        'contacts/$cleanReqUid/$currentUid': {
-          'uid': currentUid,
-          'pin': myPin,
-          'name': myName,
-          'statusMessage': myStatus,
-          'photoBase64': myPhoto,
-          'addedAt': ServerValue.timestamp,
-        },
-        'contact_requests/$currentUid/$cleanReqUid': null,
-      });
-    } catch (e) {
-      throw Exception(_friendlyDbError(e));
-=======
     final targetUid = target['uid'].toString();
     if (targetUid.isEmpty) {
       throw Exception('Data UID target tidak valid.');
->>>>>>> parent of 731bd12 (tau)
     }
     if (targetUid == currentUid) {
       throw Exception('Tidak dapat menambahkan PIN sendiri.');
@@ -255,134 +94,47 @@ class FirebaseChatService {
     });
   }
 
-  // Pesan media (foto/video) TIDAK mengunggah file ke server/cloud:
-  // File tetap di HP pengirim (senderLocalPath) dan metadata/sinyal transfer dikirim ringan via Realtime DB,
-  // lalu saat diunduh oleh penerima akan disimpan langsung ke penyimpanan lokal HP penerima.
   Future<void> sendMessage({
     required String peerUid,
     required String text,
     bool isPing = false,
     String? audioBase64,
     int? audioDurationSec,
-<<<<<<< HEAD
-    String? replyToStatusId,
-    String? replyToStatusContent,
-    String? replyToStatusAuthor,
-    String? replyToStatusMood,
-    String? mediaType, // 'image' atau 'video'
-    String? mediaName,
-    String? senderLocalPath,
-    int? mediaSizeBytes,
-    String? mediaThumbBase64,
-=======
->>>>>>> parent of a4a3dbd (tau)
   }) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif. Silakan login ulang.');
     }
-    final cleanPeerUid = peerUid.trim();
-    if (cleanPeerUid.isEmpty) {
+    if (peerUid.trim().isEmpty) {
       throw Exception('UID tujuan chat kosong.');
     }
-    final chatId = buildChatId(currentUid, cleanPeerUid);
+    final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
-<<<<<<< HEAD
-    final cleanMediaType = (mediaType ?? '').trim().toLowerCase();
-    final isMedia = cleanMediaType == 'image' || cleanMediaType == 'video';
-    final hasStatusRef = replyToStatusId != null && replyToStatusId.trim().isNotEmpty;
-
-    final cleanFileName = (mediaName ?? '').trim();
-    final defaultMediaLabel = cleanMediaType == 'video'
-        ? (cleanFileName.isNotEmpty ? 'Video: $cleanFileName' : 'Video (lokal di HP pengirim)')
-        : (cleanFileName.isNotEmpty ? 'Foto: $cleanFileName' : 'Foto (lokal di HP pengirim)');
-
-=======
->>>>>>> parent of a4a3dbd (tau)
     final bodyText = isPing
         ? 'PING!!!'
-        : (isVoice
-            ? 'Pesan suara (${audioDurationSec ?? 1}s)'
-            : (isMedia
-                ? (text.trim().isNotEmpty ? text.trim() : defaultMediaLabel)
-                : text.trim()));
-
-    if (bodyText.isEmpty) return;
+        : (isVoice ? 'Pesan suara (${audioDurationSec ?? 1}s)' : text.trim());
 
     await msgRef.set({
       'senderUid': currentUid,
-<<<<<<< HEAD
-      'receiverUid': cleanPeerUid,
-      'participants': {
-        currentUid: true,
-        cleanPeerUid: true,
-      },
-      'type': isVoice
-          ? 'voice'
-          : (isPing
-              ? 'ping'
-              : (isMedia
-                  ? cleanMediaType
-                  : (hasStatusRef ? 'status_comment' : 'text'))),
-=======
       'receiverUid': peerUid,
       'type': isVoice ? 'voice' : (isPing ? 'ping' : 'text'),
->>>>>>> parent of a4a3dbd (tau)
       'text': bodyText,
       'audioBase64': audioBase64 ?? '',
       'audioDurationSec': audioDurationSec ?? 0,
       'isPing': isPing,
       'status': 'D',
       'timestamp': ServerValue.timestamp,
-<<<<<<< HEAD
-    };
-
-    if (isMedia) {
-      payload['mediaType'] = cleanMediaType;
-      payload['mediaName'] = cleanFileName.isNotEmpty ? cleanFileName : 'media_${msgRef.key}';
-      payload['senderLocalPath'] = (senderLocalPath ?? '').trim();
-      payload['mediaSizeBytes'] = mediaSizeBytes ?? 0;
-      payload['mediaThumbBase64'] = (mediaThumbBase64 ?? '').trim();
-      payload['hostedOnServer'] = false;
-      payload['directDeviceTransfer'] = true;
-    }
-
-    if (hasStatusRef) {
-      payload['replyToStatusId'] = replyToStatusId.trim();
-      payload['replyToStatusContent'] = (replyToStatusContent ?? '').trim();
-      payload['replyToStatusAuthor'] = (replyToStatusAuthor ?? '').trim();
-      payload['replyToStatusMood'] = (replyToStatusMood ?? '').trim();
-    }
-
-    try {
-      await msgRef.set(payload);
-      await _chatsRef.child(chatId).child('meta').set({
-        'lastMessage': isMedia ? defaultMediaLabel : bodyText,
-        'lastSenderUid': currentUid,
-        'participants': {
-          currentUid: true,
-          cleanPeerUid: true,
-        },
-        'updatedAt': ServerValue.timestamp,
-      });
-    } catch (e) {
-      throw Exception(_friendlyDbError(e));
-    }
-=======
     });
     await _chatsRef.child(chatId).child('meta').set({
       'lastMessage': bodyText,
       'lastSenderUid': currentUid,
       'updatedAt': ServerValue.timestamp,
     });
->>>>>>> parent of a4a3dbd (tau)
   }
 
   Stream<List<Map<String, dynamic>>> streamMessages(String peerUid) {
     if (currentUid.isEmpty) return const Stream.empty();
-    final cleanPeerUid = peerUid.trim();
-    if (cleanPeerUid.isEmpty) return const Stream.empty();
-    final chatId = buildChatId(currentUid, cleanPeerUid);
+    final chatId = buildChatId(currentUid, peerUid);
     return _chatsRef.child(chatId).child('messages').onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
@@ -404,16 +156,13 @@ class FirebaseChatService {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif. Silakan login ulang.');
     }
-    final cleanPeerUid = peerUid.trim();
-    if (cleanPeerUid.isEmpty) {
+    if (peerUid.trim().isEmpty) {
       throw Exception('UID tujuan chat kosong.');
     }
-    final chatId = buildChatId(currentUid, cleanPeerUid);
-    try {
-      await _chatsRef.child(chatId).child('messages').child(messageId).update({
-        'status': 'R',
-      });
-    } catch (_) {}
+    final chatId = buildChatId(currentUid, peerUid.trim());
+    await _chatsRef.child(chatId).child('messages').child(messageId).update({
+      'status': 'R',
+    });
   }
 
   // --- CALL SIGNALING (VOICE CALL & VIDEO CALL) ---
@@ -483,63 +232,7 @@ class FirebaseChatService {
     required String senderName,
     required String text,
     bool isPing = false,
-    String? mediaType,
-    String? mediaName,
-    String? senderLocalPath,
-    int? mediaSizeBytes,
-    String? mediaThumbBase64,
   }) async {
-<<<<<<< HEAD
-    if (currentUid.isEmpty) {
-      throw Exception('Sesi login tidak aktif.');
-    }
-    final cleanGroupId = groupId.trim();
-    if (cleanGroupId.isEmpty) {
-      throw Exception('ID grup tidak valid.');
-    }
-    final cleanMediaType = (mediaType ?? '').trim().toLowerCase();
-    final isMedia = cleanMediaType == 'image' || cleanMediaType == 'video';
-    final cleanFileName = (mediaName ?? '').trim();
-    final defaultMediaLabel = cleanMediaType == 'video'
-        ? (cleanFileName.isNotEmpty ? 'Video: $cleanFileName' : 'Video (lokal di HP pengirim)')
-        : (cleanFileName.isNotEmpty ? 'Foto: $cleanFileName' : 'Foto (lokal di HP pengirim)');
-
-    final body = isPing
-        ? 'PING!!!'
-        : (isMedia
-            ? (text.trim().isNotEmpty ? text.trim() : defaultMediaLabel)
-            : text.trim());
-    if (body.isEmpty) return;
-
-    try {
-      final msgRef = _groupMessagesRef.child(cleanGroupId).push();
-      final payload = <String, dynamic>{
-        'senderUid': currentUid,
-        'senderName': senderName,
-        'type': isPing ? 'ping' : (isMedia ? cleanMediaType : 'text'),
-        'text': body,
-        'isPing': isPing,
-        'status': 'D',
-        'timestamp': ServerValue.timestamp,
-      };
-      if (isMedia) {
-        payload['mediaType'] = cleanMediaType;
-        payload['mediaName'] = cleanFileName.isNotEmpty ? cleanFileName : 'media_${msgRef.key}';
-        payload['senderLocalPath'] = (senderLocalPath ?? '').trim();
-        payload['mediaSizeBytes'] = mediaSizeBytes ?? 0;
-        payload['mediaThumbBase64'] = (mediaThumbBase64 ?? '').trim();
-        payload['hostedOnServer'] = false;
-        payload['directDeviceTransfer'] = true;
-      }
-      await msgRef.set(payload);
-      await _groupsRef.child(cleanGroupId).update({
-        'lastMessage': '$senderName: ${isMedia ? defaultMediaLabel : body}',
-        'updatedAt': ServerValue.timestamp,
-      });
-    } catch (e) {
-      throw Exception(_friendlyDbError(e));
-    }
-=======
     if (currentUid.isEmpty) return;
     final body = isPing ? 'PING!!!' : text.trim();
     final msgRef = _groupMessagesRef.child(groupId).push();
@@ -555,7 +248,6 @@ class FirebaseChatService {
       'lastMessage': '$senderName: $body',
       'updatedAt': ServerValue.timestamp,
     });
->>>>>>> parent of a4a3dbd (tau)
   }
 
   Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
