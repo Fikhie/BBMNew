@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
@@ -36,12 +35,10 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _initialLoaded = false;
   bool _compactingMedia = false;
 
-  // Lampiran foto/video lokal (tidak diunggah ke server; dikompres/dikecilkan ukurannya)
   String? _pendingMediaType; // 'photo' | 'video'
   String? _pendingLocalPath;
   int _pendingSizeKb = 0;
 
-  // Simpan salinan lokal media berdasarkan ID pesan / path agar tampil antar-HP tanpa upload server
   final Map<String, String> _localMediaCacheByMsgId = {};
 
   @override
@@ -50,20 +47,13 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<String> _saveCompressedPhotoLocal(String rawPath) async {
-    final picked = await _picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 960,
-      maxHeight: 960,
-      imageQuality: 60,
-    );
-    final sourcePath = picked?.path ?? rawPath;
     final dir = await getApplicationDocumentsDirectory();
     final targetDir = Directory('${dir.path}/tau_media_local');
     if (!await targetDir.exists()) {
       await targetDir.create(recursive: true);
     }
     final targetFile = File('${targetDir.path}/photo_${DateTime.now().millisecondsSinceEpoch}.jpg');
-    final bytes = await File(sourcePath).readAsBytes();
+    final bytes = await File(rawPath).readAsBytes();
     await targetFile.writeAsBytes(bytes, flush: true);
     return targetFile.path;
   }
@@ -176,6 +166,36 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  Future<void> _confirmClearLocalHistory() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Histori di HP Ini'),
+        content: Text(
+          'Hapus riwayat chat dengan ${widget.peerName} hanya di HP ini? Chat di HP lawan tetap ada selama belum dihapus sendiri.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus di HP Ini'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    await _chatService.deleteChat(widget.peerUid);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Histori chat di HP ini dihapus (HP lawan tetap aman).')),
+    );
+  }
+
   void _startCall(bool isVideo) {
     Navigator.push(
       context,
@@ -231,6 +251,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 await _pickLocalAttachment('photo');
               } else if (value == 'video') {
                 await _pickLocalAttachment('video');
+              } else if (value == 'clear_local') {
+                await _confirmClearLocalHistory();
               }
             },
             itemBuilder: (context) => const [
@@ -261,6 +283,17 @@ class _ChatScreenState extends State<ChatScreen> {
                     Icon(Icons.videocam_rounded, color: Color(0xFF0098DA), size: 20),
                     SizedBox(width: 10),
                     Text('Lampiran Video (Lokal / Antar HP)'),
+                  ],
+                ),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem<String>(
+                value: 'clear_local',
+                child: Row(
+                  children: [
+                    Icon(Icons.delete_sweep_rounded, color: Colors.redAccent, size: 20),
+                    SizedBox(width: 10),
+                    Text('Hapus Histori di HP Ini'),
                   ],
                 ),
               ),
@@ -296,7 +329,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 }
 
                 if (msgs.isEmpty) {
-                  return const Center(child: Text('Mulai percakapan dengan mengirim pesan atau PING!!!'));
+                  return const Center(
+                    child: Text('Histori tersimpan lokal di HP. Mulai obrolan kapan saja.'),
+                  );
                 }
 
                 return ListView.builder(
@@ -313,7 +348,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     final msgId = (m['id'] ?? '').toString();
                     final rawLocalPath = (m['localMediaPath'] ?? '').toString();
 
-                    if (isMe && rawLocalPath.isNotEmpty && msgId.isNotEmpty) {
+                    if (rawLocalPath.isNotEmpty && msgId.isNotEmpty) {
                       _localMediaCacheByMsgId[msgId] = rawLocalPath;
                     }
                     final effectiveLocalPath = rawLocalPath.isNotEmpty
@@ -379,36 +414,48 @@ class _ChatScreenState extends State<ChatScreen> {
 
                     return Align(
                       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.76),
-                        decoration: BoxDecoration(
-                          color: isPing
-                              ? const Color(0xFFF27624)
-                              : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                          children: [
-                            mediaPreview,
-                            Text(
-                              text,
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
-                                fontSize: isPing ? 16 : 14,
-                              ),
-                            ),
-                            if (isMe) ...[
-                              const SizedBox(height: 2),
+                      child: GestureDetector(
+                        onLongPress: msgId.isEmpty
+                            ? null
+                            : () async {
+                                await _chatService.deleteDirectMessageLocalOnly(widget.peerUid, msgId);
+                                if (!mounted) return;
+                                setState(() {});
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Pesan dihapus hanya di HP ini.')),
+                                );
+                              },
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.76),
+                          decoration: BoxDecoration(
+                            color: isPing
+                                ? const Color(0xFFF27624)
+                                : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                            children: [
+                              mediaPreview,
                               Text(
-                                status == 'R' ? 'R • Dibaca' : 'D • Terkirim',
-                                style: const TextStyle(fontSize: 10, color: Colors.white70),
+                                text,
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
+                                  fontSize: isPing ? 16 : 14,
+                                ),
                               ),
+                              if (isMe) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  status == 'R' ? 'R • Dibaca' : 'D • Terkirim',
+                                  style: const TextStyle(fontSize: 10, color: Colors.white70),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
                     );

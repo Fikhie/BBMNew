@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'local_chat_history_service.dart';
 
 class FirebaseChatService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
+  final LocalChatHistoryService _localHistory = LocalChatHistoryService.instance;
 
   static const int statusTtlMs = 24 * 60 * 60 * 1000; // 24 jam
 
@@ -403,7 +406,41 @@ class FirebaseChatService {
         final tb = (b['addedAt'] is int) ? b['addedAt'] as int : 0;
         return ta.compareTo(tb);
       });
+
+      // Simpan daftar kontak ke shortcut chat lokal agar saat kontak dihapus, shortcut chat tetap ada
+      _localHistory.upsertChatShortcuts(list);
       return list;
+    });
+  }
+
+  // Stream daftar shortcut chat yang tetap mempertahankan akun meski kontaknya sudah dihapus
+  Stream<List<Map<String, dynamic>>> streamChatShortcuts() {
+    if (currentUid.isEmpty) return const Stream.empty();
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      await _localHistory.ensureLoaded();
+      controller.add(_localHistory.getChatShortcuts());
+
+      final sub = _contactsRef.onValue.listen(
+        (event) async {
+          if (event.snapshot.exists && event.snapshot.value != null && event.snapshot.value is Map) {
+            final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+            final peers = <Map<String, dynamic>>[];
+            for (final e in raw.entries) {
+              if (e.value is! Map) continue;
+              final item = Map<String, dynamic>.from(e.value as Map);
+              item['uid'] = e.key.toString();
+              peers.add(item);
+            }
+            await _localHistory.upsertChatShortcuts(peers);
+          }
+          controller.add(_localHistory.getChatShortcuts());
+        },
+        onError: (_) {
+          controller.add(_localHistory.getChatShortcuts());
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
     });
   }
 
@@ -412,46 +449,15 @@ class FirebaseChatService {
       return Stream.value(null);
     }
     final chatId = buildChatId(currentUid, peerUid.trim());
-    return _chatsRef.child(chatId).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
-        return null;
-      }
-      final root = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final metaMap = root['meta'] is Map
-          ? Map<dynamic, dynamic>.from(root['meta'] as Map)
-          : <dynamic, dynamic>{};
 
-      String lastMessage = (metaMap['lastMessage'] ?? '').toString();
-      String lastSenderUid = (metaMap['lastSenderUid'] ?? '').toString();
-      String readStatus = (metaMap['lastStatus'] ?? '').toString();
-      int updatedAt = (metaMap['updatedAt'] is int) ? metaMap['updatedAt'] as int : 0;
-
-      if (root['messages'] is Map) {
-        final msgsRaw = Map<dynamic, dynamic>.from(root['messages'] as Map);
-        Map<String, dynamic>? latestMsg;
-        int latestTs = -1;
-        for (final entry in msgsRaw.entries) {
-          if (entry.value is! Map) continue;
-          final msg = Map<String, dynamic>.from(entry.value as Map);
-          final ts = (msg['timestamp'] is int) ? msg['timestamp'] as int : 0;
-          if (ts >= latestTs) {
-            latestTs = ts;
-            latestMsg = msg;
-          }
-        }
-        if (latestMsg != null) {
-          final msgText = (latestMsg['text'] ?? '').toString();
-          if (msgText.isNotEmpty) lastMessage = msgText;
-          lastSenderUid = (latestMsg['senderUid'] ?? lastSenderUid).toString();
-          readStatus = (latestMsg['status'] ?? (readStatus.isEmpty ? 'D' : readStatus)).toString();
-          if (latestTs > 0) updatedAt = latestTs;
-        }
-      }
-
-      if (lastMessage.isEmpty && lastSenderUid.isEmpty && readStatus.isEmpty) {
-        return null;
-      }
-
+    Map<String, dynamic>? buildSummaryFromLocal() {
+      final localMsgs = _localHistory.getDirectMessages(chatId);
+      if (localMsgs.isEmpty) return null;
+      final latest = localMsgs.last;
+      final lastMessage = (latest['text'] ?? '').toString();
+      final lastSenderUid = (latest['senderUid'] ?? '').toString();
+      final readStatus = (latest['status'] ?? 'D').toString();
+      final updatedAt = (latest['timestamp'] is int) ? latest['timestamp'] as int : 0;
       return {
         'lastMessage': lastMessage,
         'lastSenderUid': lastSenderUid,
@@ -460,18 +466,84 @@ class FirebaseChatService {
         'isRead': readStatus.toUpperCase() == 'R',
         'updatedAt': updatedAt,
       };
+    }
+
+    return Stream<Map<String, dynamic>?>.multi((controller) async {
+      await _localHistory.ensureLoaded();
+      controller.add(buildSummaryFromLocal());
+
+      final sub = _chatsRef.child(chatId).onValue.listen(
+        (event) {
+          if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
+            controller.add(buildSummaryFromLocal());
+            return;
+          }
+          final root = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final metaMap = root['meta'] is Map
+              ? Map<dynamic, dynamic>.from(root['meta'] as Map)
+              : <dynamic, dynamic>{};
+
+          String lastMessage = (metaMap['lastMessage'] ?? '').toString();
+          String lastSenderUid = (metaMap['lastSenderUid'] ?? '').toString();
+          String readStatus = (metaMap['lastStatus'] ?? '').toString();
+          int updatedAt = (metaMap['updatedAt'] is int) ? metaMap['updatedAt'] as int : 0;
+
+          if (root['messages'] is Map) {
+            final msgsRaw = Map<dynamic, dynamic>.from(root['messages'] as Map);
+            final parsed = <Map<String, dynamic>>[];
+            Map<String, dynamic>? latestMsg;
+            int latestTs = -1;
+            for (final entry in msgsRaw.entries) {
+              if (entry.value is! Map) continue;
+              final msg = Map<String, dynamic>.from(entry.value as Map);
+              msg['id'] = entry.key.toString();
+              parsed.add(msg);
+              final ts = (msg['timestamp'] is int) ? msg['timestamp'] as int : 0;
+              if (ts >= latestTs) {
+                latestTs = ts;
+                latestMsg = msg;
+              }
+            }
+            _localHistory.upsertDirectMessages(chatId, parsed);
+            if (latestMsg != null) {
+              final msgText = (latestMsg['text'] ?? '').toString();
+              if (msgText.isNotEmpty) lastMessage = msgText;
+              lastSenderUid = (latestMsg['senderUid'] ?? lastSenderUid).toString();
+              readStatus = (latestMsg['status'] ?? (readStatus.isEmpty ? 'D' : readStatus)).toString();
+              if (latestTs > 0) updatedAt = latestTs;
+            }
+          }
+
+          if (lastMessage.isEmpty && lastSenderUid.isEmpty && readStatus.isEmpty) {
+            controller.add(buildSummaryFromLocal());
+            return;
+          }
+
+          controller.add({
+            'lastMessage': lastMessage,
+            'lastSenderUid': lastSenderUid,
+            'isSentByMe': lastSenderUid == currentUid,
+            'status': readStatus.isEmpty ? 'D' : readStatus,
+            'isRead': readStatus.toUpperCase() == 'R',
+            'updatedAt': updatedAt,
+          });
+        },
+        onError: (_) {
+          controller.add(buildSummaryFromLocal());
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
     });
   }
 
-  // Catatan: Lampiran foto dan video TIDAK diunggah ke server Firebase.
-  // Hanya metadata/ringkasan pesan & path lokal/p2p yang dikirim lewat sinyal agar server tetap ringan.
   Future<void> sendMessage({
     required String peerUid,
     required String text,
     bool isPing = false,
     String? audioBase64,
     int? audioDurationSec,
-    String? mediaType, // 'photo' | 'video' | null
+    String? mediaType,
     String? localMediaPath,
     String? mediaCaption,
     int? mediaSizeKb,
@@ -484,6 +556,7 @@ class FirebaseChatService {
     }
     final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
+    final msgId = msgRef.key ?? DateTime.now().millisecondsSinceEpoch.toString();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
     final cleanMediaType = (mediaType ?? '').trim().toLowerCase();
     final isMedia = cleanMediaType == 'photo' || cleanMediaType == 'video';
@@ -502,7 +575,9 @@ class FirebaseChatService {
       bodyText = text.trim();
     }
 
-    await msgRef.set({
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final localPayload = <String, dynamic>{
+      'id': msgId,
       'senderUid': currentUid,
       'receiverUid': peerUid,
       'type': isMedia
@@ -517,50 +592,92 @@ class FirebaseChatService {
       'audioDurationSec': audioDurationSec ?? 0,
       'isPing': isPing,
       'status': 'D',
-      'timestamp': ServerValue.timestamp,
-    });
-    await _chatsRef.child(chatId).child('meta').set({
-      'lastMessage': bodyText,
-      'lastSenderUid': currentUid,
-      'lastStatus': 'D',
-      'updatedAt': ServerValue.timestamp,
-    });
+      'timestamp': nowMs,
+    };
+
+    await _localHistory.upsertChatShortcuts([
+      {'uid': peerUid.trim(), 'addedAt': nowMs},
+    ]);
+    await _localHistory.appendDirectMessageLocal(chatId, localPayload);
+
+    try {
+      await msgRef.set({
+        'senderUid': currentUid,
+        'receiverUid': peerUid,
+        'type': isMedia
+            ? cleanMediaType
+            : (isVoice ? 'voice' : (isPing ? 'ping' : 'text')),
+        'text': bodyText,
+        'mediaType': isMedia ? cleanMediaType : '',
+        'localMediaPath': isMedia ? (localMediaPath ?? '') : '',
+        'mediaSizeKb': isMedia ? (mediaSizeKb ?? 0) : 0,
+        'directPeerOnly': isMedia ? true : false,
+        'audioBase64': audioBase64 ?? '',
+        'audioDurationSec': audioDurationSec ?? 0,
+        'isPing': isPing,
+        'status': 'D',
+        'timestamp': ServerValue.timestamp,
+      }).timeout(const Duration(seconds: 6));
+
+      await _chatsRef.child(chatId).child('meta').set({
+        'lastMessage': bodyText,
+        'lastSenderUid': currentUid,
+        'lastStatus': 'D',
+        'updatedAt': ServerValue.timestamp,
+      }).timeout(const Duration(seconds: 6));
+    } catch (_) {}
   }
 
   Stream<List<Map<String, dynamic>>> streamMessages(String peerUid) {
     if (currentUid.isEmpty) return const Stream.empty();
     final chatId = buildChatId(currentUid, peerUid);
-    return _chatsRef.child(chatId).child('messages').onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = raw.entries.map((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        return item;
-      }).toList();
-      list.sort((a, b) {
-        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
-        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
-        return ta.compareTo(tb);
-      });
-      return list;
+
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      await _localHistory.ensureLoaded();
+      controller.add(_localHistory.getDirectMessages(chatId));
+
+      final sub = _chatsRef.child(chatId).child('messages').onValue.listen(
+        (event) async {
+          if (!event.snapshot.exists || event.snapshot.value == null) {
+            controller.add(_localHistory.getDirectMessages(chatId));
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final remoteList = <Map<String, dynamic>>[];
+          for (final entry in raw.entries) {
+            if (entry.value is! Map) continue;
+            final item = Map<String, dynamic>.from(entry.value as Map);
+            item['id'] = entry.key.toString();
+            remoteList.add(item);
+          }
+          remoteList.sort((a, b) {
+            final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+            final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+            return ta.compareTo(tb);
+          });
+          await _localHistory.upsertDirectMessages(chatId, remoteList);
+          controller.add(_localHistory.getDirectMessages(chatId));
+        },
+        onError: (_) {
+          controller.add(_localHistory.getDirectMessages(chatId));
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
     });
   }
 
   Future<void> markMessageRead(String peerUid, String messageId) async {
-    if (currentUid.isEmpty) {
-      throw Exception('Sesi login tidak aktif. Silakan login ulang.');
-    }
-    if (peerUid.trim().isEmpty) {
-      throw Exception('UID tujuan chat kosong.');
-    }
+    if (currentUid.isEmpty || peerUid.trim().isEmpty) return;
     final chatId = buildChatId(currentUid, peerUid.trim());
-    await _chatsRef.child(chatId).child('messages').child(messageId).update({
-      'status': 'R',
-    });
-    await _chatsRef.child(chatId).child('meta').update({
-      'lastStatus': 'R',
-    });
+    try {
+      await _chatsRef.child(chatId).child('messages').child(messageId).update({
+        'status': 'R',
+      }).timeout(const Duration(seconds: 5));
+      await _chatsRef.child(chatId).child('meta').update({
+        'lastStatus': 'R',
+      }).timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   Future<String> startCall({
@@ -838,17 +955,18 @@ class FirebaseChatService {
     });
   }
 
-  // Lampiran foto & video grup juga disimpan lokal / antar-HP saja tanpa upload file media ke server.
   Future<void> sendGroupMessage({
     required String groupId,
     required String senderName,
     required String text,
     bool isPing = false,
-    String? mediaType, // 'photo' | 'video' | null
+    String? mediaType,
     String? localMediaPath,
     int? mediaSizeKb,
   }) async {
     if (currentUid.isEmpty) return;
+    final msgRef = _groupMessagesRef.child(groupId).push();
+    final msgId = msgRef.key ?? DateTime.now().millisecondsSinceEpoch.toString();
     final cleanMediaType = (mediaType ?? '').trim().toLowerCase();
     final isMedia = cleanMediaType == 'photo' || cleanMediaType == 'video';
 
@@ -864,8 +982,9 @@ class FirebaseChatService {
       body = text.trim();
     }
 
-    final msgRef = _groupMessagesRef.child(groupId).push();
-    await msgRef.set({
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final localPayload = <String, dynamic>{
+      'id': msgId,
       'senderUid': currentUid,
       'senderName': senderName,
       'text': body,
@@ -875,29 +994,65 @@ class FirebaseChatService {
       'directPeerOnly': isMedia ? true : false,
       'isPing': isPing,
       'status': 'D',
-      'timestamp': ServerValue.timestamp,
-    });
-    await _groupsRef.child(groupId).update({
-      'lastMessage': '$senderName: $body',
-      'updatedAt': ServerValue.timestamp,
-    });
+      'timestamp': nowMs,
+    };
+
+    await _localHistory.appendGroupMessageLocal(groupId, localPayload);
+
+    try {
+      await msgRef.set({
+        'senderUid': currentUid,
+        'senderName': senderName,
+        'text': body,
+        'mediaType': isMedia ? cleanMediaType : '',
+        'localMediaPath': isMedia ? (localMediaPath ?? '') : '',
+        'mediaSizeKb': isMedia ? (mediaSizeKb ?? 0) : 0,
+        'directPeerOnly': isMedia ? true : false,
+        'isPing': isPing,
+        'status': 'D',
+        'timestamp': ServerValue.timestamp,
+      }).timeout(const Duration(seconds: 6));
+
+      await _groupsRef.child(groupId).update({
+        'lastMessage': '$senderName: $body',
+        'updatedAt': ServerValue.timestamp,
+      }).timeout(const Duration(seconds: 6));
+    } catch (_) {}
   }
 
   Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
-    return _groupMessagesRef.child(groupId).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = raw.entries.map((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        return item;
-      }).toList();
-      list.sort((a, b) {
-        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
-        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
-        return ta.compareTo(tb);
-      });
-      return list;
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      await _localHistory.ensureLoaded();
+      controller.add(_localHistory.getGroupMessages(groupId));
+
+      final sub = _groupMessagesRef.child(groupId).onValue.listen(
+        (event) async {
+          if (!event.snapshot.exists || event.snapshot.value == null) {
+            controller.add(_localHistory.getGroupMessages(groupId));
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final remoteList = <Map<String, dynamic>>[];
+          for (final entry in raw.entries) {
+            if (entry.value is! Map) continue;
+            final item = Map<String, dynamic>.from(entry.value as Map);
+            item['id'] = entry.key.toString();
+            remoteList.add(item);
+          }
+          remoteList.sort((a, b) {
+            final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+            final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+            return ta.compareTo(tb);
+          });
+          await _localHistory.upsertGroupMessages(groupId, remoteList);
+          controller.add(_localHistory.getGroupMessages(groupId));
+        },
+        onError: (_) {
+          controller.add(_localHistory.getGroupMessages(groupId));
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
     });
   }
 
@@ -1093,6 +1248,7 @@ class FirebaseChatService {
     });
   }
 
+  // Menghapus kontak HANYA dari daftar kontak; shortcut chat dan histori tetap dipertahankan
   Future<void> deleteContact(String contactUid) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif.');
@@ -1104,6 +1260,7 @@ class FirebaseChatService {
     await _contactsRef.child(cleanUid).remove();
   }
 
+  // Menghapus shortcut chat & histori lokal untuk akun terpilih tanpa menyentuh daftar kontak
   Future<void> deleteMultipleChats(Iterable<String> peerUids) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif.');
@@ -1114,14 +1271,14 @@ class FirebaseChatService {
         .toSet();
     if (uniquePeers.isEmpty) return;
 
-    final updates = <String, dynamic>{};
+    await _localHistory.removeChatShortcuts(uniquePeers);
     for (final peerUid in uniquePeers) {
       final chatId = buildChatId(currentUid, peerUid);
-      updates['chats/$chatId'] = null;
+      await _localHistory.clearDirectChatLocalOnly(chatId);
     }
-    await _db.ref().update(updates);
   }
 
+  // Menghapus shortcut chat & histori lokal untuk satu peer tanpa menghapus kontak
   Future<void> deleteChat(String peerUid) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif.');
@@ -1130,7 +1287,25 @@ class FirebaseChatService {
     if (cleanPeerUid.isEmpty) {
       throw Exception('UID tujuan chat tidak valid.');
     }
+    await _localHistory.removeChatShortcuts([cleanPeerUid]);
     final chatId = buildChatId(currentUid, cleanPeerUid);
-    await _chatsRef.child(chatId).remove();
+    await _localHistory.clearDirectChatLocalOnly(chatId);
+  }
+
+  Future<void> clearGroupHistoryLocalOnly(String groupId) async {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return;
+    await _localHistory.clearGroupChatLocalOnly(cleanId);
+  }
+
+  Future<void> deleteDirectMessageLocalOnly(String peerUid, String messageId) async {
+    if (currentUid.isEmpty || peerUid.trim().isEmpty || messageId.trim().isEmpty) return;
+    final chatId = buildChatId(currentUid, peerUid.trim());
+    await _localHistory.deleteSingleDirectMessageLocalOnly(chatId, messageId.trim());
+  }
+
+  Future<void> deleteGroupMessageLocalOnly(String groupId, String messageId) async {
+    if (groupId.trim().isEmpty || messageId.trim().isEmpty) return;
+    await _localHistory.deleteSingleGroupMessageLocalOnly(groupId.trim(), messageId.trim());
   }
 }

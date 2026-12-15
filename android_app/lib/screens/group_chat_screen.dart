@@ -113,6 +113,35 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     }
   }
 
+  void _showMediaPickerSheet() {
+    if (_compactingMedia) return;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_rounded, color: Color(0xFF0098DA)),
+              title: const Text('Foto (Dikompresi Lokal / Antar HP)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickLocalAttachment('photo');
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.videocam_rounded, color: Color(0xFFF27624)),
+              title: const Text('Video (Ukuran Kecil / Antar HP)'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickLocalAttachment('video');
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _clearPendingAttachment() {
     setState(() {
       _pendingMediaType = null;
@@ -160,6 +189,36 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
         );
       }
     });
+  }
+
+  Future<void> _confirmClearLocalGroupHistory() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Histori Grup di HP Ini'),
+        content: const Text(
+          'Hapus riwayat pesan grup ini hanya di HP Anda? Pesan di HP anggota lain tetap tersimpan selama belum dihapus sendiri.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus di HP Ini'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    await _chatService.clearGroupHistoryLocalOnly(widget.groupId);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Histori grup di HP ini dihapus (anggota lain tidak terdampak).')),
+    );
   }
 
   Future<void> _editGroupNameDialog(String currentName) async {
@@ -712,10 +771,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                     _showMembersSheet(groupData, isAdmin);
                   } else if (value == 'ping') {
                     await _send(isPing: true);
-                  } else if (value == 'photo') {
-                    await _pickLocalAttachment('photo');
-                  } else if (value == 'video') {
-                    await _pickLocalAttachment('video');
+                  } else if (value == 'clear_local') {
+                    await _confirmClearLocalGroupHistory();
                   } else if (value == 'change_photo') {
                     _showGroupPhotoSheet();
                   } else if (value == 'rename_group') {
@@ -748,23 +805,14 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         ],
                       ),
                     ),
+                    const PopupMenuDivider(),
                     const PopupMenuItem<String>(
-                      value: 'photo',
+                      value: 'clear_local',
                       child: Row(
                         children: [
-                          Icon(Icons.image_rounded, color: Color(0xFF0098DA), size: 20),
+                          Icon(Icons.delete_sweep_rounded, color: Colors.redAccent, size: 20),
                           SizedBox(width: 10),
-                          Text('Lampiran Foto (Antar HP)'),
-                        ],
-                      ),
-                    ),
-                    const PopupMenuItem<String>(
-                      value: 'video',
-                      child: Row(
-                        children: [
-                          Icon(Icons.videocam_rounded, color: Color(0xFF0098DA), size: 20),
-                          SizedBox(width: 10),
-                          Text('Lampiran Video (Antar HP)'),
+                          Text('Hapus Histori di HP Ini'),
                         ],
                       ),
                     ),
@@ -891,7 +939,9 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                   builder: (context, snapshot) {
                     final msgs = snapshot.data ?? [];
                     if (msgs.isEmpty) {
-                      return const Center(child: Text('Mulai obrolan grup.'));
+                      return const Center(
+                        child: Text('Histori grup tersimpan lokal di HP. Mulai obrolan grup.'),
+                      );
                     }
                     return ListView.builder(
                       controller: _scrollCtrl,
@@ -907,7 +957,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         final msgId = (m['id'] ?? '').toString();
                         final rawLocalPath = (m['localMediaPath'] ?? '').toString();
 
-                        if (isMe && rawLocalPath.isNotEmpty && msgId.isNotEmpty) {
+                        if (rawLocalPath.isNotEmpty && msgId.isNotEmpty) {
                           _localMediaCacheByMsgId[msgId] = rawLocalPath;
                         }
                         final effectiveLocalPath = rawLocalPath.isNotEmpty
@@ -973,38 +1023,50 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
 
                         return Align(
                           alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                          child: Container(
-                            margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.76),
-                            decoration: BoxDecoration(
-                              color: isPing
-                                  ? const Color(0xFFF27624)
-                                  : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                if (!isMe)
+                          child: GestureDetector(
+                            onLongPress: msgId.isEmpty
+                                ? null
+                                : () async {
+                                    await _chatService.deleteGroupMessageLocalOnly(widget.groupId, msgId);
+                                    if (!mounted) return;
+                                    setState(() {});
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(content: Text('Pesan grup dihapus hanya di HP ini.')),
+                                    );
+                                  },
+                            child: Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.76),
+                              decoration: BoxDecoration(
+                                color: isPing
+                                    ? const Color(0xFFF27624)
+                                    : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (!isMe)
+                                    Text(
+                                      senderName,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.amber,
+                                      ),
+                                    ),
+                                  mediaPreview,
                                   Text(
-                                    senderName,
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.amber,
+                                    text,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
+                                      fontSize: isPing ? 16 : 14,
                                     ),
                                   ),
-                                mediaPreview,
-                                Text(
-                                  text,
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
-                                    fontSize: isPing ? 16 : 14,
-                                  ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         );
@@ -1040,20 +1102,10 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                   ),
                 ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
                 color: const Color(0xFF1A2028),
                 child: Row(
                   children: [
-                    IconButton(
-                      icon: const Icon(Icons.image_outlined, color: Color(0xFF0098DA)),
-                      tooltip: 'Lampiran Foto',
-                      onPressed: _compactingMedia ? null : () => _pickLocalAttachment('photo'),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.videocam_outlined, color: Color(0xFF0098DA)),
-                      tooltip: 'Lampiran Video',
-                      onPressed: _compactingMedia ? null : () => _pickLocalAttachment('video'),
-                    ),
                     Expanded(
                       child: TextField(
                         controller: _msgCtrl,
@@ -1062,7 +1114,16 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         decoration: const InputDecoration(
                           hintText: 'Tulis pesan grup...',
                           border: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(horizontal: 8),
                         ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: _compactingMedia ? null : _showMediaPickerSheet,
+                      icon: const Icon(Icons.perm_media_rounded, size: 18, color: Color(0xFF0098DA)),
+                      label: const Text(
+                        'Media',
+                        style: TextStyle(color: Color(0xFF0098DA), fontWeight: FontWeight.w600),
                       ),
                     ),
                     IconButton(

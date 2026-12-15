@@ -202,8 +202,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Nama Chat'),
-        content: Text('Hapus ${targets.length} nama/akun chat terpilih dari daftar chat? (Isi riwayat pesan tidak dihapus)'),
+        title: const Text('Hapus Shortcut Chat'),
+        content: Text('Hapus ${targets.length} shortcut chat terpilih dari tab Chat? (Daftar kontak tidak dihapus)'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -221,18 +221,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() => _isDeletingChats = true);
     try {
-      for (final uid in targets) {
-        await _chatService.deleteContact(uid);
-      }
+      await _chatService.deleteMultipleChats(targets);
       if (!mounted) return;
       _clearChatSelection();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${targets.length} nama chat berhasil dihapus.')),
+        SnackBar(content: Text('${targets.length} shortcut chat dihapus (kontak tetap ada).')),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menghapus nama chat: $e')),
+        SnackBar(content: Text('Gagal menghapus shortcut chat: $e')),
       );
     } finally {
       if (mounted) setState(() => _isDeletingChats = false);
@@ -768,7 +766,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Hapus Kontak'),
-        content: Text('Hapus "$contactName" dari daftar kontak Anda?'),
+        content: Text('Hapus "$contactName" dari daftar kontak? Shortcut chat tetap dipertahankan.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -777,7 +775,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hapus'),
+            child: const Text('Hapus Kontak'),
           ),
         ],
       ),
@@ -787,7 +785,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _chatService.deleteContact(contactUid);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Kontak "$contactName" dihapus.')),
+        SnackBar(content: Text('Kontak "$contactName" dihapus (shortcut chat tetap ada).')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -799,9 +797,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildChatTab() {
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamContacts(),
+      stream: _chatService.streamChatShortcuts(),
       builder: (context, snapshot) {
-        final contacts = snapshot.data ?? [];
+        final chatPeers = snapshot.data ?? [];
         return Column(
           children: [
             ContactRequestConfirmHelper.buildIncomingRequestsBanner(
@@ -809,15 +807,15 @@ class _HomeScreenState extends State<HomeScreen> {
               chatService: _chatService,
             ),
             Expanded(
-              child: contacts.isEmpty
+              child: chatPeers.isEmpty
                   ? const Center(
-                      child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN atau QR.'),
+                      child: Text('Belum ada shortcut chat. Tambahkan kontak lewat PIN atau QR.'),
                     )
                   : ListView.separated(
-                      itemCount: contacts.length,
+                      itemCount: chatPeers.length,
                       separatorBuilder: (_, __) => const Divider(height: 1),
                       itemBuilder: (context, index) {
-                        final c = contacts[index];
+                        final c = chatPeers[index];
                         final name = (c['name'] ?? 'Kontak').toString();
                         final pin = (c['pin'] ?? '').toString();
                         final peerUid = (c['uid'] ?? '').toString();
@@ -834,7 +832,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                             final messageSummary = lastMessage.isNotEmpty
                                 ? (isSentByMe ? 'Anda: $lastMessage' : lastMessage)
-                                : 'Belum ada pesan dikirim';
+                                : 'Shortcut chat • Belum ada pesan dikirim';
 
                             String readText;
                             Color readColor;
@@ -1498,7 +1496,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 tooltip: 'Batal pilih',
                 onPressed: _isDeletingChats ? null : _clearChatSelection,
               ),
-              title: Text('${_selectedChatUids.length} nama dipilih'),
+              title: Text('${_selectedChatUids.length} shortcut dipilih'),
               actions: [
                 IconButton(
                   icon: _isDeletingChats
@@ -1508,7 +1506,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.delete_rounded, color: Colors.redAccent),
-                  tooltip: 'Hapus Nama Chat Terpilih',
+                  tooltip: 'Hapus Shortcut Chat Terpilih',
                   onPressed: _isDeletingChats ? null : _deleteSelectedChats,
                 ),
               ],
