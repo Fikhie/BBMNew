@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
@@ -7,24 +8,27 @@ import 'services/theme_service.dart';
 
 final ThemeService appThemeService = ThemeService();
 
-void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  String? initError;
-  try {
-    await Firebase.initializeApp();
-  } catch (e) {
-    initError = e.toString();
-  }
+void main() {
+  runZonedGuarded(() async {
+    WidgetsFlutterBinding.ensureInitialized();
 
-  try {
-    await appThemeService.loadTheme();
-  } catch (_) {}
+    FlutterError.onError = (FlutterErrorDetails details) {
+      FlutterError.presentError(details);
+    };
 
-  FlutterError.onError = (FlutterErrorDetails details) {
-    FlutterError.presentError(details);
-  };
+    String? initError;
+    try {
+      await Firebase.initializeApp().timeout(const Duration(seconds: 10));
+    } catch (e) {
+      initError = e.toString();
+    }
 
-  runApp(TauClassicApp(initError: initError));
+    runApp(TauClassicApp(initError: initError));
+
+    try {
+      await appThemeService.loadTheme().timeout(const Duration(seconds: 6));
+    } catch (_) {}
+  }, (Object error, StackTrace stack) {});
 }
 
 class TauClassicApp extends StatelessWidget {
@@ -48,9 +52,29 @@ class TauClassicApp extends StatelessWidget {
                   body: Center(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
-                      child: Text(
-                        'Gagal menginisialisasi Firebase:\n$initError',
-                        textAlign: TextAlign.center,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'Gagal menginisialisasi Firebase',
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            initError!,
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 16),
+                          ElevatedButton(
+                            onPressed: () {
+                              Navigator.of(context).pushReplacement(
+                                MaterialPageRoute(builder: (_) => const AuthScreen()),
+                              );
+                            },
+                            child: const Text('Lanjut ke Layar Masuk'),
+                          ),
+                        ],
                       ),
                     ),
                   ),
