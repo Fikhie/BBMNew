@@ -106,16 +106,24 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _loadProfile() async {
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
-    final snap = await FirebaseDatabase.instance.ref('users/$uid').get();
-    if (snap.exists && snap.value != null && mounted) {
-      final data = Map<dynamic, dynamic>.from(snap.value as Map);
-      setState(() {
-        _myName = (data['name'] ?? _authService.currentUser?.email ?? 'Pengguna tau').toString();
-        _myPin = (data['pin'] ?? 'TAU000001').toString();
-        _myStatus = (data['statusMessage'] ?? 'Aktif di tau').toString();
-        _myPhotoBase64 = (data['photoBase64'] ?? '').toString();
-      });
-    }
+    try {
+      final snap = await FirebaseDatabase.instance.ref('users/$uid').get();
+      if (snap.exists && snap.value != null && mounted) {
+        final data = Map<dynamic, dynamic>.from(snap.value as Map);
+        setState(() {
+          _myName = (data['name'] ??
+                  _authService.currentUser?.email ??
+                  'Pengguna tau')
+              .toString();
+          final savedPin = (data['pin'] ?? '').toString().trim().toUpperCase();
+          if (savedPin.isNotEmpty) {
+            _myPin = savedPin;
+          }
+          _myStatus = (data['statusMessage'] ?? 'Aktif di tau').toString();
+          _myPhotoBase64 = (data['photoBase64'] ?? '').toString();
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _pickAndSavePhoto(ImageSource source) async {
@@ -213,7 +221,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ElevatedButton(
             onPressed: () async {
-              final pin = pinCtrl.text.trim();
+              final pin = pinCtrl.text.trim().toUpperCase();
               if (pin.isEmpty) return;
               Navigator.pop(ctx);
               try {

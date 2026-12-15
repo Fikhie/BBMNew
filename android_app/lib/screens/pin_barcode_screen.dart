@@ -29,12 +29,12 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
     if (upper.startsWith('TAU_PIN:')) {
       final afterPrefix = upper.replaceFirst('TAU_PIN:', '').trim();
       final m = RegExp(r'[A-Z0-9]{6,12}').firstMatch(afterPrefix);
-      if (m != null) return m.group(0);
+      if (m != null) return m.group(0)?.toUpperCase();
     }
     final m = RegExp(r'\bT[A-Z0-9]{8}\b').firstMatch(upper);
-    if (m != null) return m.group(0);
+    if (m != null) return m.group(0)?.toUpperCase();
     final mGeneral = RegExp(r'[A-Z0-9]{6,12}').firstMatch(upper);
-    return mGeneral?.group(0);
+    return mGeneral?.group(0)?.toUpperCase();
   }
 
   Future<void> _onBarcodeDetected(BarcodeCapture capture) async {
