@@ -341,14 +341,21 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () async {
               if (nameCtrl.text.trim().isEmpty) return;
               Navigator.pop(ctx);
-              await _chatService.createGroup(
-                name: nameCtrl.text.trim(),
-                description: descCtrl.text.trim(),
-              );
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Grup baru berhasil dibuat.')),
-              );
+              try {
+                await _chatService.createGroup(
+                  name: nameCtrl.text.trim(),
+                  description: descCtrl.text.trim(),
+                );
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Grup baru berhasil dibuat.')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Gagal membuat grup: $e')),
+                );
+              }
             },
             child: const Text('Simpan'),
           ),
@@ -621,7 +628,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text('Belum ada grup aktif di tau.'),
+                const Text('Anda belum terdaftar sebagai anggota grup manapun.'),
                 const SizedBox(height: 10),
                 ElevatedButton.icon(
                   onPressed: _showCreateGroupDialog,
@@ -639,13 +646,60 @@ class _HomeScreenState extends State<HomeScreen> {
             final g = groups[index];
             final gId = (g['id'] ?? '').toString();
             final gName = (g['name'] ?? 'Grup tau').toString();
+            final gPhotoB64 = (g['photoBase64'] ?? '').toString();
             final lastMsg = (g['lastMessage'] ?? 'Belum ada pesan').toString();
-            return ListTile(
-              leading: const CircleAvatar(
+            final isAdmin = _chatService.isGroupAdminMap(g, _chatService.currentUid);
+
+            Widget groupAvatar;
+            if (gPhotoB64.isNotEmpty) {
+              try {
+                groupAvatar = CircleAvatar(
+                  radius: 22,
+                  backgroundImage: MemoryImage(base64Decode(gPhotoB64)),
+                );
+              } catch (_) {
+                groupAvatar = const CircleAvatar(
+                  radius: 22,
+                  backgroundColor: Color(0xFFF27624),
+                  child: Icon(Icons.groups_2_rounded, color: Colors.white),
+                );
+              }
+            } else {
+              groupAvatar = const CircleAvatar(
+                radius: 22,
                 backgroundColor: Color(0xFFF27624),
                 child: Icon(Icons.groups_2_rounded, color: Colors.white),
+              );
+            }
+
+            return ListTile(
+              leading: groupAvatar,
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      gName,
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (isAdmin) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0098DA).withOpacity(0.16),
+                        borderRadius: BorderRadius.circular(5),
+                        border: Border.all(color: const Color(0xFF0098DA)),
+                      ),
+                      child: const Text(
+                        'Admin',
+                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF0098DA)),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              title: Text(gName, style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(lastMsg, maxLines: 1, overflow: TextOverflow.ellipsis),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () {

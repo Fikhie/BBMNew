@@ -87,9 +87,6 @@ class FirebaseChatService {
     return data;
   }
 
-  // Mengirim permintaan tambah teman lewat PIN:
-  // - Masuk ke 'contact_requests/<targetUid>/<currentUid>' agar muncul pemberitahuan Terima / Tolak / Lewatkan di HP pemilik PIN.
-  // - Di HP pengirim muncul sebagai 'pending' hingga dikonfirmasi.
   Future<String> addContactByPin(String pin) async {
     if (currentUid.isEmpty) {
       throw Exception('Anda belum login ke akun tau.');
@@ -178,7 +175,6 @@ class FirebaseChatService {
     }
   }
 
-  // Stream permintaan masuk di HP pemilik PIN untuk ditampilkan sebagai pemberitahuan (Terima / Tolak / Lewatkan).
   Stream<List<Map<String, dynamic>>> streamIncomingContactRequests() {
     if (currentUid.isEmpty) return const Stream.empty();
     return _contactRequestsRef.child(currentUid).onValue.map((event) {
@@ -204,9 +200,6 @@ class FirebaseChatService {
     });
   }
 
-  // Lewatkan permintaan masuk:
-  // - Menghilangkan pemberitahuan aktif di banner ('contact_requests/<currentUid>/<reqUid>' -> status 'skipped')
-  // - Menempatkan pengirim di daftar kontak paling bawah sendiri dengan status 'pending' ('isPending: true', 'isSkipped: true')
   Future<void> skipContactRequest(String requesterUid) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif.');
@@ -249,9 +242,6 @@ class FirebaseChatService {
     }
   }
 
-  // Konfirmasi Terima atau Tolak dari HP pemilik PIN.
-  // - Terima: muncul di kontak kedua HP ('accepted').
-  // - Tolak: hilangkan pemberitahuan dan jangan masukkan ke daftar kontak.
   Future<void> respondContactRequest({
     required String requesterUid,
     required bool accept,
@@ -350,7 +340,6 @@ class FirebaseChatService {
         return item;
       }).toList();
 
-      // Urutkan kontak: kontak normal di atas, kontak berstatus 'pending' (termasuk yang dilewatkan) di paling bawah sendiri.
       list.sort((a, b) {
         final aPending = a['isPending'] == true ? 1 : 0;
         final bPending = b['isPending'] == true ? 1 : 0;
@@ -368,7 +357,6 @@ class FirebaseChatService {
     });
   }
 
-  // Ringkasan pesan terakhir & status sudah dibaca ('R' / 'D') untuk tampilan menu Chat.
   Stream<Map<String, dynamic>?> streamChatSummary(String peerUid) {
     if (currentUid.isEmpty || peerUid.trim().isEmpty) {
       return Stream.value(null);
@@ -504,7 +492,7 @@ class FirebaseChatService {
   Future<String> startCall({
     required String peerUid,
     required String peerName,
-    required String callType, // 'audio' atau 'video'
+    required String callType,
   }) async {
     final callId = buildChatId(currentUid, peerUid);
     await _callsRef.child(callId).set({
@@ -528,37 +516,220 @@ class FirebaseChatService {
 
   DatabaseReference callRef(String callId) => _callsRef.child(callId);
 
-  // --- FITUR GROUP ---
+  // --- FITUR GROUP & ADMIN ---
+  bool isGroupAdminMap(Map<dynamic, dynamic>? groupData, String uid) {
+    if (groupData == null || uid.trim().isEmpty) return false;
+    final cleanUid = uid.trim();
+    if ((groupData['ownerUid'] ?? '').toString().trim() == cleanUid) {
+      return true;
+    }
+    final admins = groupData['admins'];
+    if (admins is Map && admins[cleanUid] == true) {
+      return true;
+    }
+    return false;
+  }
+
+  bool isGroupMemberMap(Map<dynamic, dynamic>? groupData, String uid) {
+    if (groupData == null || uid.trim().isEmpty) return false;
+    final cleanUid = uid.trim();
+    if (isGroupAdminMap(groupData, cleanUid)) return true;
+    final members = groupData['members'];
+    if (members is Map && members[cleanUid] == true) {
+      return true;
+    }
+    return false;
+  }
+
+  Stream<Map<String, dynamic>?> streamGroupDetail(String groupId) {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return Stream.value(null);
+    return _groupsRef.child(cleanId).onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
+        return null;
+      }
+      final data = Map<String, dynamic>.from(event.snapshot.value as Map);
+      data['id'] = cleanId;
+      return data;
+    });
+  }
+
   Future<void> createGroup({
     required String name,
     required String description,
     List<String> memberUids = const [],
   }) async {
-    if (currentUid.isEmpty) return;
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      throw Exception('Nama grup tidak boleh kosong.');
+    }
+    final me = await _getCurrentUserProfile();
+    final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
+        .toString()
+        .trim();
+    final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
+    final myPhoto = (me?['photoBase64'] ?? '').toString();
+
     final groupRef = _groupsRef.push();
     final membersMap = <String, bool>{currentUid: true};
+    final adminsMap = <String, bool>{currentUid: true};
+    final memberProfilesMap = <String, dynamic>{
+      currentUid: {
+        'uid': currentUid,
+        'name': myName.isEmpty ? 'Pengguna tau' : myName,
+        'pin': myPin,
+        'photoBase64': myPhoto,
+        'role': 'admin',
+      },
+    };
+
     for (final uid in memberUids) {
-      if (uid.isNotEmpty) membersMap[uid] = true;
+      final cleanUid = uid.trim();
+      if (cleanUid.isNotEmpty) {
+        membersMap[cleanUid] = true;
+      }
     }
+
     await groupRef.set({
-      'name': name.trim(),
+      'name': cleanName,
       'description': description.trim().isEmpty ? 'Grup diskusi tau' : description.trim(),
+      'photoBase64': '',
       'ownerUid': currentUid,
+      'admins': adminsMap,
       'members': membersMap,
+      'memberProfiles': memberProfilesMap,
       'lastMessage': 'Grup dibuat',
       'updatedAt': ServerValue.timestamp,
     });
   }
 
+  // Hanya menampilkan grup di mana user login saat ini terdaftar sebagai anggota / admin.
   Stream<List<Map<String, dynamic>>> streamGroups() {
+    if (currentUid.isEmpty) return const Stream.empty();
     return _groupsRef.onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.map((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        return item;
-      }).toList();
+      final list = <Map<String, dynamic>>[];
+      for (final entry in raw.entries) {
+        if (entry.value is! Map) continue;
+        final item = Map<String, dynamic>.from(entry.value as Map);
+        if (!isGroupMemberMap(item, currentUid)) continue;
+        item['id'] = entry.key.toString();
+        list.add(item);
+      }
+      list.sort((a, b) {
+        final ta = (a['updatedAt'] is int) ? a['updatedAt'] as int : 0;
+        final tb = (b['updatedAt'] is int) ? b['updatedAt'] as int : 0;
+        return tb.compareTo(ta);
+      });
+      return list;
+    });
+  }
+
+  Future<void> _assertCurrentUserIsGroupAdmin(String groupId) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final snap = await _groupsRef.child(groupId).get();
+    if (!snap.exists || snap.value is! Map) {
+      throw Exception('Grup tidak ditemukan.');
+    }
+    final groupData = Map<dynamic, dynamic>.from(snap.value as Map);
+    if (!isGroupAdminMap(groupData, currentUid)) {
+      throw Exception('Hanya admin grup yang dapat melakukan tindakan ini.');
+    }
+  }
+
+  Future<void> updateGroupPhoto({
+    required String groupId,
+    required String photoBase64,
+  }) async {
+    await _assertCurrentUserIsGroupAdmin(groupId);
+    await _groupsRef.child(groupId).update({
+      'photoBase64': photoBase64,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> updateGroupName({
+    required String groupId,
+    required String newName,
+  }) async {
+    await _assertCurrentUserIsGroupAdmin(groupId);
+    final cleanName = newName.trim();
+    if (cleanName.isEmpty) {
+      throw Exception('Nama grup tidak boleh kosong.');
+    }
+    await _groupsRef.child(groupId).update({
+      'name': cleanName,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> addMemberToGroup({
+    required String groupId,
+    required String memberUid,
+    required String memberName,
+    String memberPin = '',
+    String memberPhotoBase64 = '',
+  }) async {
+    await _assertCurrentUserIsGroupAdmin(groupId);
+    final cleanMemberUid = memberUid.trim();
+    if (cleanMemberUid.isEmpty) {
+      throw Exception('UID anggota tidak valid.');
+    }
+    final cleanName = memberName.trim().isEmpty ? 'Anggota tau' : memberName.trim();
+    final cleanPin = memberPin.trim().toUpperCase();
+
+    final groupSnap = await _groupsRef.child(groupId).get();
+    bool isAlreadyAdmin = false;
+    if (groupSnap.exists && groupSnap.value is Map) {
+      final gData = Map<dynamic, dynamic>.from(groupSnap.value as Map);
+      isAlreadyAdmin = isGroupAdminMap(gData, cleanMemberUid);
+    }
+
+    await _groupsRef.child(groupId).update({
+      'members/$cleanMemberUid': true,
+      'memberProfiles/$cleanMemberUid': {
+        'uid': cleanMemberUid,
+        'name': cleanName,
+        'pin': cleanPin,
+        'photoBase64': memberPhotoBase64,
+        'role': isAlreadyAdmin ? 'admin' : 'member',
+      },
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> promoteMemberToAdmin({
+    required String groupId,
+    required String targetUid,
+  }) async {
+    await _assertCurrentUserIsGroupAdmin(groupId);
+    final cleanTargetUid = targetUid.trim();
+    if (cleanTargetUid.isEmpty) {
+      throw Exception('UID anggota tidak valid.');
+    }
+    await _groupsRef.child(groupId).update({
+      'members/$cleanTargetUid': true,
+      'admins/$cleanTargetUid': true,
+      'memberProfiles/$cleanTargetUid/role': 'admin',
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> deleteGroup(String groupId) async {
+    await _assertCurrentUserIsGroupAdmin(groupId);
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('ID grup tidak valid.');
+    }
+    await _db.ref().update({
+      'groups/$cleanId': null,
+      'group_messages/$cleanId': null,
     });
   }
 
