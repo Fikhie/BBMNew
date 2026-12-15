@@ -40,8 +40,13 @@ class FirebaseChatService {
 
   String _formatConnectionError(Object error, String fallbackMessage) {
     final raw = error.toString().toLowerCase();
-    if (raw.contains('permission_denied') || raw.contains('permission-denied')) {
-      return 'Akses ditolak oleh aturan database server (permission_denied). Periksa Firebase Realtime Database Rules.';
+    if (raw.contains('permission_denied') ||
+        raw.contains('permission-denied') ||
+        raw.contains('permission denied')) {
+      return 'Akses ditolak aturan server (permission_denied). Pastikan Realtime Database Rules mengizinkan baca/tulis pada users, contacts, dan contact_requests.';
+    }
+    if (raw.contains('index not defined') || raw.contains('indexnotdefined')) {
+      return 'Indeks query PIN belum aktif di server. Pencarian otomatis dialihkan ke mode scan users.';
     }
     if (raw.contains('network') ||
         raw.contains('socket') ||
@@ -76,22 +81,70 @@ class FirebaseChatService {
     };
   }
 
+  String _normalizePin(String rawPin) {
+    return rawPin.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+  }
+
+  Map<String, dynamic>? _matchPinFromMap(Map<dynamic, dynamic> rawMap, String cleanPin) {
+    for (final entry in rawMap.entries) {
+      if (entry.value is! Map) continue;
+      final data = Map<String, dynamic>.from(entry.value as Map);
+      final candidatePin = _normalizePin((data['pin'] ?? '').toString());
+      if (candidatePin == cleanPin) {
+        data['uid'] = entry.key.toString();
+        return data;
+      }
+    }
+    return null;
+  }
+
+  // Pencarian PIN tahan banting:
+  // 1) Coba query terindeks orderByChild('pin').equalTo(cleanPin)
+  // 2) Jika gagal karena indeks/error query atau belum cocok, fallback baca node 'users' lalu cocokkan langsung.
   Future<Map<String, dynamic>?> findUserByPin(String pin) async {
-    final cleanPin = pin.trim().toUpperCase();
-    final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
-    if (!snap.exists || snap.value == null) return null;
-    final raw = Map<dynamic, dynamic>.from(snap.value as Map);
-    final firstEntry = raw.entries.first;
-    final data = Map<String, dynamic>.from(firstEntry.value as Map);
-    data['uid'] = firstEntry.key.toString();
-    return data;
+    final cleanPin = _normalizePin(pin);
+    if (cleanPin.isEmpty) return null;
+
+    Object? queryError;
+    try {
+      final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
+      if (snap.exists && snap.value != null) {
+        if (snap.value is Map) {
+          final raw = Map<dynamic, dynamic>.from(snap.value as Map);
+          final matched = _matchPinFromMap(raw, cleanPin);
+          if (matched != null) return matched;
+          if (raw.isNotEmpty) {
+            final firstEntry = raw.entries.first;
+            final data = Map<String, dynamic>.from(firstEntry.value as Map);
+            data['uid'] = firstEntry.key.toString();
+            return data;
+          }
+        }
+      }
+    } catch (e) {
+      queryError = e;
+    }
+
+    try {
+      final allSnap = await _usersRef.get();
+      if (allSnap.exists && allSnap.value is Map) {
+        final rawAll = Map<dynamic, dynamic>.from(allSnap.value as Map);
+        final matched = _matchPinFromMap(rawAll, cleanPin);
+        if (matched != null) return matched;
+      }
+      return null;
+    } catch (fallbackError) {
+      throw fallbackError is Exception
+          ? fallbackError
+          : Exception((queryError ?? fallbackError).toString());
+    }
   }
 
   Future<String> addContactByPin(String pin) async {
     if (currentUid.isEmpty) {
       throw Exception('Anda belum login ke akun tau.');
     }
-    final cleanPin = pin.trim().toUpperCase();
+    final cleanPin = _normalizePin(pin);
     if (cleanPin.isEmpty) {
       throw Exception('PIN tidak boleh kosong.');
     }
@@ -131,19 +184,19 @@ class FirebaseChatService {
       final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
           .toString()
           .trim();
-      final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
+      final myPin = _normalizePin((me?['pin'] ?? '').toString());
       final myStatusMsg = (me?['statusMessage'] ?? 'Tersedia di tau').toString();
       final myPhoto = (me?['photoBase64'] ?? '').toString();
 
       final targetName = (target['name'] ?? 'Pengguna tau').toString();
-      final targetPin = (target['pin'] ?? cleanPin).toString().trim().toUpperCase();
+      final targetPin = _normalizePin((target['pin'] ?? cleanPin).toString());
       final targetStatusMsg = (target['statusMessage'] ?? 'Tersedia di tau').toString();
       final targetPhoto = (target['photoBase64'] ?? '').toString();
 
       await _db.ref().update({
         'contacts/$currentUid/$targetUid': {
           'uid': targetUid,
-          'pin': targetPin,
+          'pin': targetPin.isEmpty ? cleanPin : targetPin,
           'name': targetName,
           'statusMessage': targetStatusMsg,
           'photoBase64': targetPhoto,
@@ -160,7 +213,7 @@ class FirebaseChatService {
           'requesterStatusMessage': myStatusMsg,
           'requesterPhotoBase64': myPhoto,
           'targetUid': targetUid,
-          'targetPin': targetPin,
+          'targetPin': targetPin.isEmpty ? cleanPin : targetPin,
           'targetName': targetName,
           'targetStatusMessage': targetStatusMsg,
           'targetPhotoBase64': targetPhoto,
@@ -216,7 +269,7 @@ class FirebaseChatService {
         reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
       }
 
-      final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
+      final reqPin = _normalizePin((reqData['requesterPin'] ?? '').toString());
       final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
       final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
       final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
@@ -271,12 +324,12 @@ class FirebaseChatService {
       }
 
       final me = await _getCurrentUserProfile();
-      final myPin = (me?['pin'] ?? reqData['targetPin'] ?? '').toString().trim().toUpperCase();
+      final myPin = _normalizePin((me?['pin'] ?? reqData['targetPin'] ?? '').toString());
       final myName = (me?['name'] ?? reqData['targetName'] ?? _auth.currentUser?.email ?? 'Pengguna tau').toString();
       final myStatusMsg = (me?['statusMessage'] ?? reqData['targetStatusMessage'] ?? 'Tersedia di tau').toString();
       final myPhoto = (me?['photoBase64'] ?? reqData['targetPhotoBase64'] ?? '').toString();
 
-      final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
+      final reqPin = _normalizePin((reqData['requesterPin'] ?? '').toString());
       final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
       final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
       final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
@@ -488,7 +541,6 @@ class FirebaseChatService {
     });
   }
 
-  // --- CALL SIGNALING (VOICE CALL & VIDEO CALL) ---
   Future<String> startCall({
     required String peerUid,
     required String peerName,
@@ -516,7 +568,6 @@ class FirebaseChatService {
 
   DatabaseReference callRef(String callId) => _callsRef.child(callId);
 
-  // --- FITUR GROUP & ADMIN ---
   bool isGroupAdminMap(Map<dynamic, dynamic>? groupData, String uid) {
     if (groupData == null || uid.trim().isEmpty) return false;
     final cleanUid = uid.trim();
@@ -570,7 +621,7 @@ class FirebaseChatService {
     final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
         .toString()
         .trim();
-    final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
+    final myPin = _normalizePin((me?['pin'] ?? '').toString());
     final myPhoto = (me?['photoBase64'] ?? '').toString();
 
     final groupRef = _groupsRef.push();
@@ -606,7 +657,6 @@ class FirebaseChatService {
     });
   }
 
-  // Hanya menampilkan grup di mana user login saat ini terdaftar sebagai anggota / admin.
   Stream<List<Map<String, dynamic>>> streamGroups() {
     if (currentUid.isEmpty) return const Stream.empty();
     return _groupsRef.onValue.map((event) {
@@ -682,7 +732,7 @@ class FirebaseChatService {
       throw Exception('UID anggota tidak valid.');
     }
     final cleanName = memberName.trim().isEmpty ? 'Anggota tau' : memberName.trim();
-    final cleanPin = memberPin.trim().toUpperCase();
+    final cleanPin = _normalizePin(memberPin);
 
     final groupSnap = await _groupsRef.child(groupId).get();
     bool isAlreadyAdmin = false;
@@ -774,7 +824,6 @@ class FirebaseChatService {
     });
   }
 
-  // --- FITUR STATUS ---
   Future<void> postStatus({
     required String authorName,
     required String authorPin,
