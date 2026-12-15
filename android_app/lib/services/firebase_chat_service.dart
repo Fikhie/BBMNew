@@ -38,6 +38,23 @@ class FirebaseChatService {
     return '${sorted[0]}_${sorted[1]}';
   }
 
+  String _formatConnectionError(Object error, String fallbackMessage) {
+    final raw = error.toString().toLowerCase();
+    if (raw.contains('permission_denied') || raw.contains('permission-denied')) {
+      return 'Akses ditolak oleh aturan database server (permission_denied). Periksa Firebase Realtime Database Rules.';
+    }
+    if (raw.contains('network') ||
+        raw.contains('socket') ||
+        raw.contains('timed out') ||
+        raw.contains('timeout') ||
+        raw.contains('unavailable') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('connection')) {
+      return 'Koneksi ke server terputus atau gagal terhubung. Periksa jaringan internet lalu coba lagi.';
+    }
+    return fallbackMessage.isNotEmpty ? '$fallbackMessage ($error)' : error.toString();
+  }
+
   Future<Map<String, dynamic>?> _getCurrentUserProfile() async {
     if (currentUid.isEmpty) return null;
     try {
@@ -71,18 +88,28 @@ class FirebaseChatService {
   }
 
   // Mengirim permintaan tambah teman lewat PIN:
-  // - Di HP pengirim: langsung muncul di daftar kontak dengan status 'pending' ('Pending').
-  // - Di HP pemilik PIN: masuk ke 'contact_requests/<targetUid>/<currentUid>' untuk konfirmasi Terima / Tolak.
+  // - Masuk ke 'contact_requests/<targetUid>/<currentUid>' agar muncul pemberitahuan Terima / Tolak / Lewatkan di HP pemilik PIN.
+  // - Di HP pengirim muncul sebagai 'pending' hingga dikonfirmasi.
   Future<String> addContactByPin(String pin) async {
     if (currentUid.isEmpty) {
       throw Exception('Anda belum login ke akun tau.');
     }
     final cleanPin = pin.trim().toUpperCase();
-    final target = await findUserByPin(cleanPin);
+    if (cleanPin.isEmpty) {
+      throw Exception('PIN tidak boleh kosong.');
+    }
+
+    Map<String, dynamic>? target;
+    try {
+      target = await findUserByPin(cleanPin);
+    } catch (e) {
+      throw Exception(_formatConnectionError(e, 'Gagal mencari PIN di server'));
+    }
+
     if (target == null) {
       throw Exception('PIN $cleanPin tidak ditemukan di server.');
     }
-    final targetUid = target['uid'].toString();
+    final targetUid = target['uid'].toString().trim();
     if (targetUid.isEmpty) {
       throw Exception('Data UID target tidak valid.');
     }
@@ -90,63 +117,68 @@ class FirebaseChatService {
       throw Exception('Tidak dapat menambahkan PIN sendiri.');
     }
 
-    final existingSnap = await _contactsRef.child(targetUid).get();
-    if (existingSnap.exists && existingSnap.value is Map) {
-      final existing = Map<dynamic, dynamic>.from(existingSnap.value as Map);
-      final currentStatus = (existing['friendStatus'] ?? existing['status'] ?? 'accepted')
-          .toString()
-          .toLowerCase();
-      if (currentStatus == 'pending') {
-        return 'pending';
+    try {
+      final existingSnap = await _contactsRef.child(targetUid).get();
+      if (existingSnap.exists && existingSnap.value is Map) {
+        final existing = Map<dynamic, dynamic>.from(existingSnap.value as Map);
+        final currentStatus = (existing['friendStatus'] ?? existing['status'] ?? 'accepted')
+            .toString()
+            .toLowerCase();
+        if (currentStatus == 'pending') {
+          return 'pending';
+        }
+        return 'accepted';
       }
-      return 'accepted';
+
+      final me = await _getCurrentUserProfile();
+      final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
+          .toString()
+          .trim();
+      final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
+      final myStatusMsg = (me?['statusMessage'] ?? 'Tersedia di tau').toString();
+      final myPhoto = (me?['photoBase64'] ?? '').toString();
+
+      final targetName = (target['name'] ?? 'Pengguna tau').toString();
+      final targetPin = (target['pin'] ?? cleanPin).toString().trim().toUpperCase();
+      final targetStatusMsg = (target['statusMessage'] ?? 'Tersedia di tau').toString();
+      final targetPhoto = (target['photoBase64'] ?? '').toString();
+
+      await _db.ref().update({
+        'contacts/$currentUid/$targetUid': {
+          'uid': targetUid,
+          'pin': targetPin,
+          'name': targetName,
+          'statusMessage': targetStatusMsg,
+          'photoBase64': targetPhoto,
+          'friendStatus': 'pending',
+          'status': 'pending',
+          'isPending': true,
+          'isSkipped': false,
+          'addedAt': ServerValue.timestamp,
+        },
+        'contact_requests/$targetUid/$currentUid': {
+          'requesterUid': currentUid,
+          'requesterPin': myPin,
+          'requesterName': myName.isEmpty ? 'Pengguna tau' : myName,
+          'requesterStatusMessage': myStatusMsg,
+          'requesterPhotoBase64': myPhoto,
+          'targetUid': targetUid,
+          'targetPin': targetPin,
+          'targetName': targetName,
+          'targetStatusMessage': targetStatusMsg,
+          'targetPhotoBase64': targetPhoto,
+          'status': 'pending',
+          'requestedAt': ServerValue.timestamp,
+        },
+      });
+
+      return 'pending';
+    } catch (e) {
+      throw Exception(_formatConnectionError(e, 'Gagal mengirim permintaan PIN'));
     }
-
-    final me = await _getCurrentUserProfile();
-    final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
-        .toString()
-        .trim();
-    final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
-    final myStatusMsg = (me?['statusMessage'] ?? 'Tersedia di tau').toString();
-    final myPhoto = (me?['photoBase64'] ?? '').toString();
-
-    final targetName = (target['name'] ?? 'Pengguna tau').toString();
-    final targetPin = (target['pin'] ?? cleanPin).toString().trim().toUpperCase();
-    final targetStatusMsg = (target['statusMessage'] ?? 'Tersedia di tau').toString();
-    final targetPhoto = (target['photoBase64'] ?? '').toString();
-
-    await _db.ref().update({
-      'contacts/$currentUid/$targetUid': {
-        'uid': targetUid,
-        'pin': targetPin,
-        'name': targetName,
-        'statusMessage': targetStatusMsg,
-        'photoBase64': targetPhoto,
-        'friendStatus': 'pending',
-        'status': 'pending',
-        'isPending': true,
-        'addedAt': ServerValue.timestamp,
-      },
-      'contact_requests/$targetUid/$currentUid': {
-        'requesterUid': currentUid,
-        'requesterPin': myPin,
-        'requesterName': myName.isEmpty ? 'Pengguna tau' : myName,
-        'requesterStatusMessage': myStatusMsg,
-        'requesterPhotoBase64': myPhoto,
-        'targetUid': targetUid,
-        'targetPin': targetPin,
-        'targetName': targetName,
-        'targetStatusMessage': targetStatusMsg,
-        'targetPhotoBase64': targetPhoto,
-        'status': 'pending',
-        'requestedAt': ServerValue.timestamp,
-      },
-    });
-
-    return 'pending';
   }
 
-  // Stream permintaan masuk di HP pemilik PIN untuk ditampilkan sebagai konfirmasi Terima / Tolak.
+  // Stream permintaan masuk di HP pemilik PIN untuk ditampilkan sebagai pemberitahuan (Terima / Tolak / Lewatkan).
   Stream<List<Map<String, dynamic>>> streamIncomingContactRequests() {
     if (currentUid.isEmpty) return const Stream.empty();
     return _contactRequestsRef.child(currentUid).onValue.map((event) {
@@ -172,7 +204,54 @@ class FirebaseChatService {
     });
   }
 
+  // Lewatkan permintaan masuk:
+  // - Menghilangkan pemberitahuan aktif di banner ('contact_requests/<currentUid>/<reqUid>' -> status 'skipped')
+  // - Menempatkan pengirim di daftar kontak paling bawah sendiri dengan status 'pending' ('isPending: true', 'isSkipped: true')
+  Future<void> skipContactRequest(String requesterUid) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanReqUid = requesterUid.trim();
+    if (cleanReqUid.isEmpty) {
+      throw Exception('UID pengirim permintaan tidak valid.');
+    }
+
+    try {
+      final reqSnap = await _contactRequestsRef.child(currentUid).child(cleanReqUid).get();
+      Map<dynamic, dynamic> reqData = {};
+      if (reqSnap.exists && reqSnap.value is Map) {
+        reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
+      }
+
+      final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
+      final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
+      final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
+      final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
+
+      await _db.ref().update({
+        'contact_requests/$currentUid/$cleanReqUid': null,
+        'contacts/$currentUid/$cleanReqUid': {
+          'uid': cleanReqUid,
+          'pin': reqPin,
+          'name': reqName,
+          'statusMessage': reqStatusMsg,
+          'photoBase64': reqPhoto,
+          'friendStatus': 'pending',
+          'status': 'pending',
+          'isPending': true,
+          'isSkipped': true,
+          'skippedAt': ServerValue.timestamp,
+          'addedAt': ServerValue.timestamp,
+        },
+      });
+    } catch (e) {
+      throw Exception(_formatConnectionError(e, 'Gagal melewatkan permintaan'));
+    }
+  }
+
   // Konfirmasi Terima atau Tolak dari HP pemilik PIN.
+  // - Terima: muncul di kontak kedua HP ('accepted').
+  // - Tolak: hilangkan pemberitahuan dan jangan masukkan ke daftar kontak.
   Future<void> respondContactRequest({
     required String requesterUid,
     required bool accept,
@@ -185,56 +264,63 @@ class FirebaseChatService {
       throw Exception('UID pengirim permintaan tidak valid.');
     }
 
-    final reqSnap = await _contactRequestsRef.child(currentUid).child(cleanReqUid).get();
-    Map<dynamic, dynamic> reqData = {};
-    if (reqSnap.exists && reqSnap.value is Map) {
-      reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
-    }
+    try {
+      final reqSnap = await _contactRequestsRef.child(currentUid).child(cleanReqUid).get();
+      Map<dynamic, dynamic> reqData = {};
+      if (reqSnap.exists && reqSnap.value is Map) {
+        reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
+      }
 
-    if (!accept) {
+      if (!accept) {
+        await _db.ref().update({
+          'contact_requests/$currentUid/$cleanReqUid': null,
+          'contacts/$currentUid/$cleanReqUid': null,
+          'contacts/$cleanReqUid/$currentUid': null,
+        });
+        return;
+      }
+
+      final me = await _getCurrentUserProfile();
+      final myPin = (me?['pin'] ?? reqData['targetPin'] ?? '').toString().trim().toUpperCase();
+      final myName = (me?['name'] ?? reqData['targetName'] ?? _auth.currentUser?.email ?? 'Pengguna tau').toString();
+      final myStatusMsg = (me?['statusMessage'] ?? reqData['targetStatusMessage'] ?? 'Tersedia di tau').toString();
+      final myPhoto = (me?['photoBase64'] ?? reqData['targetPhotoBase64'] ?? '').toString();
+
+      final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
+      final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
+      final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
+      final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
+
       await _db.ref().update({
+        'contacts/$currentUid/$cleanReqUid': {
+          'uid': cleanReqUid,
+          'pin': reqPin,
+          'name': reqName,
+          'statusMessage': reqStatusMsg,
+          'photoBase64': reqPhoto,
+          'friendStatus': 'accepted',
+          'status': 'accepted',
+          'isPending': false,
+          'isSkipped': false,
+          'addedAt': ServerValue.timestamp,
+        },
+        'contacts/$cleanReqUid/$currentUid': {
+          'uid': currentUid,
+          'pin': myPin,
+          'name': myName,
+          'statusMessage': myStatusMsg,
+          'photoBase64': myPhoto,
+          'friendStatus': 'accepted',
+          'status': 'accepted',
+          'isPending': false,
+          'isSkipped': false,
+          'addedAt': ServerValue.timestamp,
+        },
         'contact_requests/$currentUid/$cleanReqUid': null,
-        'contacts/$cleanReqUid/$currentUid': null,
       });
-      return;
+    } catch (e) {
+      throw Exception(_formatConnectionError(e, 'Gagal memproses permintaan kontak'));
     }
-
-    final me = await _getCurrentUserProfile();
-    final myPin = (me?['pin'] ?? reqData['targetPin'] ?? '').toString().trim().toUpperCase();
-    final myName = (me?['name'] ?? reqData['targetName'] ?? _auth.currentUser?.email ?? 'Pengguna tau').toString();
-    final myStatusMsg = (me?['statusMessage'] ?? reqData['targetStatusMessage'] ?? 'Tersedia di tau').toString();
-    final myPhoto = (me?['photoBase64'] ?? reqData['targetPhotoBase64'] ?? '').toString();
-
-    final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
-    final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
-    final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
-    final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
-
-    await _db.ref().update({
-      'contacts/$currentUid/$cleanReqUid': {
-        'uid': cleanReqUid,
-        'pin': reqPin,
-        'name': reqName,
-        'statusMessage': reqStatusMsg,
-        'photoBase64': reqPhoto,
-        'friendStatus': 'accepted',
-        'status': 'accepted',
-        'isPending': false,
-        'addedAt': ServerValue.timestamp,
-      },
-      'contacts/$cleanReqUid/$currentUid': {
-        'uid': currentUid,
-        'pin': myPin,
-        'name': myName,
-        'statusMessage': myStatusMsg,
-        'photoBase64': myPhoto,
-        'friendStatus': 'accepted',
-        'status': 'accepted',
-        'isPending': false,
-        'addedAt': ServerValue.timestamp,
-      },
-      'contact_requests/$currentUid/$cleanReqUid': null,
-    });
   }
 
   Future<void> updateProfilePhoto(String photoBase64) async {
@@ -249,7 +335,7 @@ class FirebaseChatService {
     return _contactsRef.onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.map((e) {
+      final list = raw.entries.map((e) {
         final item = Map<String, dynamic>.from(e.value as Map);
         item['uid'] = e.key.toString();
         final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
@@ -257,10 +343,28 @@ class FirebaseChatService {
             .trim()
             .toLowerCase();
         final isPending = rawFriendStatus == 'pending' || item['isPending'] == true;
+        final isSkipped = item['isSkipped'] == true;
         item['friendStatus'] = isPending ? 'pending' : 'accepted';
         item['isPending'] = isPending;
+        item['isSkipped'] = isSkipped;
         return item;
       }).toList();
+
+      // Urutkan kontak: kontak normal di atas, kontak berstatus 'pending' (termasuk yang dilewatkan) di paling bawah sendiri.
+      list.sort((a, b) {
+        final aPending = a['isPending'] == true ? 1 : 0;
+        final bPending = b['isPending'] == true ? 1 : 0;
+        if (aPending != bPending) return aPending.compareTo(bPending);
+
+        final aSkipped = a['isSkipped'] == true ? 1 : 0;
+        final bSkipped = b['isSkipped'] == true ? 1 : 0;
+        if (aSkipped != bSkipped) return aSkipped.compareTo(bSkipped);
+
+        final ta = (a['addedAt'] is int) ? a['addedAt'] as int : 0;
+        final tb = (b['addedAt'] is int) ? b['addedAt'] as int : 0;
+        return ta.compareTo(tb);
+      });
+      return list;
     });
   }
 

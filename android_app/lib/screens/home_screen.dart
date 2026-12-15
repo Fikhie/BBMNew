@@ -287,7 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 if (!mounted) return;
                 final msg = statusRes == 'accepted'
                     ? 'Kontak sudah berteman.'
-                    : 'Permintaan dikirim — muncul di kontak dengan status Pending.';
+                    : 'Permintaan PIN dikirim — menunggu konfirmasi Terima / Tolak / Lewatkan.';
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text(msg)),
                 );
@@ -505,10 +505,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  // Tampilan kontak di menu Chat:
-  // - Tanpa PIN dan tanpa "Aktif di tau", diganti ringkasan pesan yang dikirim.
-  // - Sebelah kanan menampilkan status sudah dibaca ("Dibaca" / "Belum dibaca").
-  // - Menu hapus tidak tampil langsung; baru muncul saat ditekan lama untuk centang beberapa chat & hapus di atas.
   Widget _buildChatTab() {
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _chatService.streamContacts(),

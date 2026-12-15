@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import '../services/firebase_chat_service.dart';
 
-/// Helper konfirmasi Terima / Tolak di HP pemilik PIN untuk permintaan kontak masuk.
-/// Dapat dipanggil dari layar Kontak / Beranda / notifikasi masuk tanpa mengubah struktur utama.
+/// Pemberitahuan permintaan kontak masuk dengan 3 opsi:
+/// - Terima: muncul di kontak kedua HP.
+/// - Tolak: hilangkan pemberitahuan (dan tidak masuk daftar kontak).
+/// - Lewatkan: muncul di daftar kontak paling bawah sendiri dengan status Pending.
 class ContactRequestConfirmHelper {
   static Widget buildIncomingRequestsBanner({
     required BuildContext context,
@@ -28,9 +30,9 @@ class ContactRequestConfirmHelper {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Permintaan Teman Baru',
-                      style: const TextStyle(
+                    const Text(
+                      'Pemberitahuan Permintaan PIN',
+                      style: TextStyle(
                         color: Color(0xFFF27624),
                         fontWeight: FontWeight.bold,
                         fontSize: 13,
@@ -42,9 +44,37 @@ class ContactRequestConfirmHelper {
                       style: const TextStyle(color: Colors.white, fontSize: 13.5),
                     ),
                     const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
+                    Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 6,
                       children: [
+                        TextButton(
+                          onPressed: () async {
+                            try {
+                              await chatService.skipContactRequest(reqUid);
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      '$reqName dilewatkan — muncul di paling bawah kontak dengan status Pending.',
+                                    ),
+                                  ),
+                                );
+                              }
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(content: Text('Gagal melewatkan permintaan: $e')),
+                                );
+                              }
+                            }
+                          },
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.amber,
+                          ),
+                          child: const Text('Lewatkan'),
+                        ),
                         OutlinedButton(
                           onPressed: () async {
                             try {
@@ -71,7 +101,6 @@ class ContactRequestConfirmHelper {
                           ),
                           child: const Text('Tolak'),
                         ),
-                        const SizedBox(width: 10),
                         ElevatedButton(
                           onPressed: () async {
                             try {
@@ -81,7 +110,9 @@ class ContactRequestConfirmHelper {
                               );
                               if (context.mounted) {
                                 ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(content: Text('$reqName diterima sebagai kontak.')),
+                                  SnackBar(
+                                    content: Text('$reqName diterima — muncul di kontak kedua HP.'),
+                                  ),
                                 );
                               }
                             } catch (e) {
