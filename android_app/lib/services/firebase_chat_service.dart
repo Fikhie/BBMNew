@@ -5,6 +5,8 @@ class FirebaseChatService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
+  static const int statusTtlMs = 24 * 60 * 60 * 1000; // 24 jam
+
   // Ganti nilai di bawah ini dengan UID atau Email akun khusus Anda (pemilik pemberitahuan server).
   // Jika masih kosong (''), seluruh akun login sementara diizinkan hingga Anda mengisi UID/Email Anda.
   static const String serverNoticeOwnerUid = '';
@@ -98,9 +100,6 @@ class FirebaseChatService {
     return null;
   }
 
-  // Pencarian PIN tahan banting:
-  // 1) Coba query terindeks orderByChild('pin').equalTo(cleanPin)
-  // 2) Jika gagal karena indeks/error query atau belum cocok, fallback baca node 'users' lalu cocokkan langsung.
   Future<Map<String, dynamic>?> findUserByPin(String pin) async {
     final cleanPin = _normalizePin(pin);
     if (cleanPin.isEmpty) return null;
@@ -754,6 +753,33 @@ class FirebaseChatService {
     });
   }
 
+  Future<void> removeMemberFromGroup({
+    required String groupId,
+    required String targetUid,
+  }) async {
+    await _assertCurrentUserIsGroupAdmin(groupId);
+    final cleanTargetUid = targetUid.trim();
+    if (cleanTargetUid.isEmpty) {
+      throw Exception('UID anggota tidak valid.');
+    }
+
+    final snap = await _groupsRef.child(groupId).get();
+    if (snap.exists && snap.value is Map) {
+      final gData = Map<dynamic, dynamic>.from(snap.value as Map);
+      final ownerUid = (gData['ownerUid'] ?? '').toString().trim();
+      if (ownerUid == cleanTargetUid) {
+        throw Exception('Pembuat utama grup tidak dapat dikeluarkan.');
+      }
+    }
+
+    await _groupsRef.child(groupId).update({
+      'members/$cleanTargetUid': null,
+      'admins/$cleanTargetUid': null,
+      'memberProfiles/$cleanTargetUid': null,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
   Future<void> promoteMemberToAdmin({
     required String groupId,
     required String targetUid,
@@ -824,6 +850,38 @@ class FirebaseChatService {
     });
   }
 
+  // --- FITUR STATUS (BERLAKU 24 JAM + KOMENTAR TEMAN) ---
+  bool isStatusExpired(Map<dynamic, dynamic> st, {int? nowMs}) {
+    final currentTime = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final rawTs = st['timestamp'];
+    final ts = rawTs is int ? rawTs : (rawTs is num ? rawTs.toInt() : 0);
+    if (ts <= 0) return false;
+    final expiresAt = st['expiresAt'] is int
+        ? st['expiresAt'] as int
+        : (st['expiresAt'] is num ? (st['expiresAt'] as num).toInt() : ts + statusTtlMs);
+    return currentTime >= expiresAt;
+  }
+
+  Future<void> cleanupExpiredStatuses() async {
+    try {
+      final snap = await _statusesRef.get();
+      if (!snap.exists || snap.value == null || snap.value is! Map) return;
+      final raw = Map<dynamic, dynamic>.from(snap.value as Map);
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final updates = <String, dynamic>{};
+      for (final entry in raw.entries) {
+        if (entry.value is! Map) continue;
+        final item = Map<dynamic, dynamic>.from(entry.value as Map);
+        if (isStatusExpired(item, nowMs: nowMs)) {
+          updates['statuses/${entry.key}'] = null;
+        }
+      }
+      if (updates.isNotEmpty) {
+        await _db.ref().update(updates);
+      }
+    } catch (_) {}
+  }
+
   Future<void> postStatus({
     required String authorName,
     required String authorPin,
@@ -831,17 +889,52 @@ class FirebaseChatService {
     String mood = 'Online',
   }) async {
     if (currentUid.isEmpty) return;
+    await cleanupExpiredStatuses();
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final stRef = _statusesRef.push();
     await stRef.set({
       'uid': currentUid,
       'authorName': authorName,
       'authorPin': authorPin,
       'content': content.trim(),
-      'mood': mood,
-      'timestamp': ServerValue.timestamp,
+      'mood': mood.trim().isEmpty ? 'Online' : mood.trim(),
+      'timestamp': nowMs,
+      'expiresAt': nowMs + statusTtlMs,
     });
     await _usersRef.child(currentUid).update({
       'statusMessage': content.trim(),
+    });
+  }
+
+  Future<void> addStatusComment({
+    required String statusId,
+    required String commentText,
+  }) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanStatusId = statusId.trim();
+    final cleanText = commentText.trim();
+    if (cleanStatusId.isEmpty) {
+      throw Exception('ID status tidak valid.');
+    }
+    if (cleanText.isEmpty) {
+      throw Exception('Komentar tidak boleh kosong.');
+    }
+
+    final me = await _getCurrentUserProfile();
+    final authorName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Teman tau')
+        .toString()
+        .trim();
+    final authorPin = _normalizePin((me?['pin'] ?? '').toString());
+
+    final commentRef = _statusesRef.child(cleanStatusId).child('comments').push();
+    await commentRef.set({
+      'uid': currentUid,
+      'authorName': authorName.isEmpty ? 'Teman tau' : authorName,
+      'authorPin': authorPin,
+      'text': cleanText,
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
     });
   }
 
@@ -849,11 +942,47 @@ class FirebaseChatService {
     return _statusesRef.onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = raw.entries.map((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        return item;
-      }).toList();
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final expiredKeys = <String>[];
+      final list = <Map<String, dynamic>>[];
+
+      for (final entry in raw.entries) {
+        if (entry.value is! Map) continue;
+        final item = Map<String, dynamic>.from(entry.value as Map);
+        final key = entry.key.toString();
+        if (isStatusExpired(item, nowMs: nowMs)) {
+          expiredKeys.add(key);
+          continue;
+        }
+        item['id'] = key;
+
+        final parsedComments = <Map<String, dynamic>>[];
+        if (item['comments'] is Map) {
+          final cMap = Map<dynamic, dynamic>.from(item['comments'] as Map);
+          for (final cEntry in cMap.entries) {
+            if (cEntry.value is! Map) continue;
+            final cItem = Map<String, dynamic>.from(cEntry.value as Map);
+            cItem['id'] = cEntry.key.toString();
+            parsedComments.add(cItem);
+          }
+          parsedComments.sort((a, b) {
+            final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+            final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+            return ta.compareTo(tb);
+          });
+        }
+        item['commentsList'] = parsedComments;
+        list.add(item);
+      }
+
+      if (expiredKeys.isNotEmpty) {
+        final cleanupMap = <String, dynamic>{};
+        for (final k in expiredKeys) {
+          cleanupMap['statuses/$k'] = null;
+        }
+        _db.ref().update(cleanupMap).catchError((_) {});
+      }
+
       list.sort((a, b) {
         final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
         final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;

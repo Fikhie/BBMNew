@@ -240,6 +240,44 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     );
   }
 
+  Future<void> _confirmRemoveMember(String targetUid, String targetName) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Keluarkan Anggota'),
+        content: Text('Keluarkan "$targetName" dari grup ini?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Keluarkan'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    try {
+      await _chatService.removeMemberFromGroup(
+        groupId: widget.groupId,
+        targetUid: targetUid,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$targetName dikeluarkan dari grup.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengeluarkan anggota: $e')),
+      );
+    }
+  }
+
   Future<void> _confirmDeleteGroup() async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -350,6 +388,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
           final latestGroup = snap.data ?? groupData;
           final members = _extractMembers(latestGroup);
           final canManageNow = _chatService.isGroupAdminMap(latestGroup, _chatService.currentUid) || amIAdmin;
+          final ownerUid = (latestGroup['ownerUid'] ?? '').toString().trim();
 
           return SafeArea(
             child: Padding(
@@ -382,10 +421,12 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                       maxHeight: MediaQuery.of(context).size.height * 0.55,
                     ),
                     child: members.isEmpty
-                        ? const Center(child: Padding(
-                            padding: EdgeInsets.all(16),
-                            child: Text('Belum ada data anggota grup.'),
-                          ))
+                        ? const Center(
+                            child: Padding(
+                              padding: EdgeInsets.all(16),
+                              child: Text('Belum ada data anggota grup.'),
+                            ),
+                          )
                         : ListView.separated(
                             shrinkWrap: true,
                             itemCount: members.length,
@@ -397,6 +438,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                               final pin = (m['pin'] ?? '').toString();
                               final photo = (m['photoBase64'] ?? '').toString();
                               final isAdmin = m['isAdmin'] == true;
+                              final isOwner = uid == ownerUid;
 
                               Widget avatar;
                               if (photo.isNotEmpty) {
@@ -446,28 +488,40 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                                   ],
                                 ),
                                 subtitle: Text(pin.isNotEmpty ? 'PIN: $pin' : 'Anggota grup'),
-                                trailing: (canManageNow && !isAdmin)
-                                    ? TextButton(
-                                        onPressed: () async {
-                                          try {
-                                            await _chatService.promoteMemberToAdmin(
-                                              groupId: widget.groupId,
-                                              targetUid: uid,
-                                            );
-                                            if (context.mounted) {
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                SnackBar(content: Text('$name dijadikan admin grup.')),
-                                              );
-                                            }
-                                          } catch (e) {
-                                            if (context.mounted) {
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                SnackBar(content: Text('Gagal menjadikan admin: $e')),
-                                              );
-                                            }
-                                          }
-                                        },
-                                        child: const Text('Jadikan Admin'),
+                                trailing: canManageNow
+                                    ? Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (!isAdmin)
+                                            TextButton(
+                                              onPressed: () async {
+                                                try {
+                                                  await _chatService.promoteMemberToAdmin(
+                                                    groupId: widget.groupId,
+                                                    targetUid: uid,
+                                                  );
+                                                  if (context.mounted) {
+                                                    ScaffoldMessenger.of(context).showSnackBar(
+                                                      SnackBar(content: Text('$name dijadikan admin grup.')),
+                                                    );
+                                                  }
+                                                } catch (e) {
+                                                  if (context.mounted) {
+                                                    ScaffoldMessenger.of(context).showSnackBar(
+                                                      SnackBar(content: Text('Gagal menjadikan admin: $e')),
+                                                    );
+                                                  }
+                                                }
+                                              },
+                                              child: const Text('Jadikan Admin'),
+                                            ),
+                                          if (!isOwner && uid != _chatService.currentUid)
+                                            IconButton(
+                                              icon: const Icon(Icons.person_remove_rounded, color: Colors.redAccent),
+                                              tooltip: 'Keluarkan Anggota',
+                                              onPressed: () => _confirmRemoveMember(uid, name),
+                                            ),
+                                        ],
                                       )
                                     : null,
                               );
@@ -581,7 +635,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         children: [
                           Icon(Icons.group_rounded, size: 20),
                           SizedBox(width: 10),
-                          Text('Lihat Anggota Grup'),
+                          Text('Lihat & Kelola Anggota'),
                         ],
                       ),
                     ),
@@ -650,7 +704,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
           ),
           body: Column(
             children: [
-              // Baris anggota grup saja yang tampil di dalam grup
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
