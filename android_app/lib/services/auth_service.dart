@@ -1,5 +1,4 @@
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,22 +8,8 @@ class AuthService {
   static const String _keyPin = 'tau_user_pin';
   static const String _keyStatus = 'tau_user_status';
 
-  // Opsional: isi URL Realtime Database dari Firebase Console jika perlu override manual,
-  // misal: 'https://nama-project-default-rtdb.asia-southeast1.firebasedatabase.app'
-  static const String customDatabaseUrl = '';
-
   final FirebaseAuth _auth = FirebaseAuth.instance;
-
-  FirebaseDatabase get _db {
-    final override = customDatabaseUrl.trim();
-    if (override.isNotEmpty) {
-      return FirebaseDatabase.instanceFor(
-        app: Firebase.app(),
-        databaseURL: override,
-      );
-    }
-    return FirebaseDatabase.instance;
-  }
+  final FirebaseDatabase _db = FirebaseDatabase.instance;
 
   User? get currentUser => _auth.currentUser;
 
@@ -41,14 +26,6 @@ class AuthService {
       buf.write(alphabet[seed % alphabet.length]);
     }
     return buf.toString();
-  }
-
-  String _formatDbError(Object e) {
-    final msg = e.toString();
-    if (msg.contains('not found') || msg.contains('404') || msg.contains('Database')) {
-      return 'Firebase Realtime Database belum aktif atau URL database belum cocok. Aktifkan Realtime Database di Firebase Console atau isi customDatabaseUrl.';
-    }
-    return msg;
   }
 
   Future<String?> registerAccount({
@@ -100,7 +77,7 @@ class AuthService {
     } on FirebaseAuthException catch (e) {
       return e.message ?? 'Gagal mendaftar akun.';
     } catch (e) {
-      return 'Terjadi kesalahan saat mendaftar: ${_formatDbError(e)}';
+      return 'Terjadi kesalahan saat mendaftar: $e';
     }
   }
 
@@ -123,14 +100,8 @@ class AuthService {
       final user = cred.user;
       if (user == null) return 'Login gagal.';
 
-      final prefs = await SharedPreferences.getInstance();
       final snap = await _db.ref('users/${user.uid}').get();
-
-      String pin = (prefs.getString(_keyPin) ?? '').trim().toUpperCase();
-      if (pin.isEmpty) {
-        pin = _generatePinFromUid(user.uid);
-      }
-
+      String pin = _generatePinFromUid(user.uid);
       String name = (user.displayName ?? '').trim().isNotEmpty
           ? user.displayName!.trim()
           : cleanEmail.split('@').first;
@@ -139,9 +110,8 @@ class AuthService {
 
       if (snap.exists && snap.value is Map) {
         final data = Map<dynamic, dynamic>.from(snap.value as Map);
-        final dbPin = (data['pin'] ?? '').toString().trim().toUpperCase();
-        if (dbPin.isNotEmpty) {
-          pin = dbPin;
+        if ((data['pin'] ?? '').toString().trim().isNotEmpty) {
+          pin = data['pin'].toString().trim().toUpperCase();
         }
         if ((data['name'] ?? '').toString().trim().isNotEmpty) {
           name = data['name'].toString().trim();
@@ -163,6 +133,7 @@ class AuthService {
         'updatedAt': ServerValue.timestamp,
       });
 
+      final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyName, name);
       await prefs.setString(_keyEmail, cleanEmail);
       await prefs.setString(_keyPin, pin);
@@ -172,7 +143,7 @@ class AuthService {
     } on FirebaseAuthException catch (e) {
       return e.message ?? 'Email atau password salah.';
     } catch (e) {
-      return 'Terjadi kesalahan saat login: ${_formatDbError(e)}';
+      return 'Terjadi kesalahan saat login: $e';
     }
   }
 

@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+<<<<<<< HEAD
+=======
+import 'package:qr_flutter/qr_flutter.dart';
+>>>>>>> parent of 731bd12 (tau)
 import '../services/firebase_chat_service.dart';
 
 class PinBarcodeScreen extends StatefulWidget {
@@ -22,6 +26,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     facing: CameraFacing.back,
   );
   final FirebaseChatService _chatService = FirebaseChatService();
+<<<<<<< HEAD
 
   bool _isProcessing = false;
   bool _scannerStarted = false;
@@ -102,6 +107,27 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
 
   Future<void> _onDetect(BarcodeCapture capture) async {
     if (_isProcessing) return;
+=======
+  bool _scanMode = false;
+  bool _savingScan = false;
+  String? _lastScannedRaw;
+
+  String? _extractPin(String rawInput) {
+    final upper = rawInput.trim().toUpperCase();
+    if (upper.startsWith('TAU_PIN:')) {
+      final afterPrefix = upper.replaceFirst('TAU_PIN:', '').trim();
+      final m = RegExp(r'[A-Z0-9]{6,12}').firstMatch(afterPrefix);
+      if (m != null) return m.group(0)?.toUpperCase();
+    }
+    final m = RegExp(r'\bT[A-Z0-9]{8}\b').firstMatch(upper);
+    if (m != null) return m.group(0)?.toUpperCase();
+    final mGeneral = RegExp(r'[A-Z0-9]{6,12}').firstMatch(upper);
+    return mGeneral?.group(0)?.toUpperCase();
+  }
+
+  Future<void> _onBarcodeDetected(BarcodeCapture capture) async {
+    if (_savingScan) return;
+>>>>>>> parent of 731bd12 (tau)
     for (final barcode in capture.barcodes) {
       final raw = barcode.rawValue ?? '';
       final parsedPin = _extractPin(raw);
@@ -136,6 +162,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     }
   }
 
+<<<<<<< HEAD
   Widget _buildCameraErrorView() {
     final message = _cameraError ??
         'Kamera gagal dibuka. Pastikan kamera tidak sedang dipakai aplikasi lain, lalu coba lagi.';
@@ -164,6 +191,8 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     );
   }
 
+=======
+>>>>>>> parent of 731bd12 (tau)
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -177,6 +206,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       appBar: AppBar(
         title: const Text('Scan Barcode / QR PIN'),
         actions: [
+<<<<<<< HEAD
           IconButton(
             icon: const Icon(Icons.refresh_rounded),
             tooltip: 'Muat Ulang Kamera',
@@ -211,6 +241,19 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                     ),
                   ),
               ],
+=======
+          TextButton.icon(
+            onPressed: () {
+              setState(() {
+                _scanMode = !_scanMode;
+                _savingScan = false;
+                _lastScannedRaw = null;
+              });
+            },
+            icon: Icon(
+              _scanMode ? Icons.qr_code_2_rounded : Icons.qr_code_scanner_rounded,
+              color: Colors.lightBlueAccent,
+>>>>>>> parent of 731bd12 (tau)
             ),
           ),
           Expanded(
@@ -234,6 +277,94 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
           ),
         ],
       ),
+<<<<<<< HEAD
+=======
+      body: _scanMode
+          ? Column(
+              children: [
+                Expanded(
+                  child: Stack(
+                    children: [
+                      MobileScanner(onDetect: _onBarcodeDetected),
+                      if (_savingScan)
+                        Container(
+                          color: Colors.black54,
+                          child: const Center(
+                            child: CircularProgressIndicator(color: Color(0xFF0098DA)),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: double.infinity,
+                  color: const Color(0xFF1E232B),
+                  padding: const EdgeInsets.all(14),
+                  child: const Text(
+                    'Arahkan kamera ke QR / Barcode PIN teman untuk langsung menyimpan kontak.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                ),
+              ],
+            )
+          : Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      widget.displayName,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'PIN: ${widget.pin}',
+                      style: const TextStyle(
+                        color: Colors.lightBlueAccent,
+                        fontSize: 16,
+                        letterSpacing: 2,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: QrImageView(
+                        data: qrPayload,
+                        version: QrVersions.auto,
+                        size: 220,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    ElevatedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: widget.pin));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('PIN disalin ke clipboard')),
+                        );
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0098DA),
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.copy_rounded),
+                      label: const Text('Salin PIN'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+>>>>>>> parent of 731bd12 (tau)
     );
   }
 }
