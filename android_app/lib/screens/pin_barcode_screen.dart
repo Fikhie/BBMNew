@@ -51,11 +51,14 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
       });
 
       try {
-        await _chatService.addContactByPin(candidatePin);
+        final stateResult = await _chatService.addContactByPin(candidatePin);
         if (!mounted) return;
+        final snackText = stateResult == 'accepted'
+            ? 'Kontak PIN $candidatePin sudah berteman di daftar kontak!'
+            : 'Permintaan PIN $candidatePin dikirim — muncul di kontak dengan status Pending.';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Kontak PIN $candidatePin berhasil disimpan ke daftar kontak!'),
+            content: Text(snackText),
             backgroundColor: Colors.green.shade700,
           ),
         );
@@ -65,7 +68,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Gagal menyimpan kontak: $e'),
+            content: Text('Gagal mengirim permintaan kontak: $e'),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -131,7 +134,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> {
                   color: const Color(0xFF1E232B),
                   padding: const EdgeInsets.all(14),
                   child: const Text(
-                    'Arahkan kamera ke QR / Barcode PIN teman untuk langsung menyimpan kontak.',
+                    'Arahkan kamera ke QR / Barcode PIN teman untuk mengirim permintaan (status Pending hingga diterima).',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Colors.white70),
                   ),
