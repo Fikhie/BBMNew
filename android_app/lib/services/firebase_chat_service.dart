@@ -160,6 +160,10 @@ class FirebaseChatService {
     bool isPing = false,
     String? audioBase64,
     int? audioDurationSec,
+    String? replyToStatusId,
+    String? replyToStatusContent,
+    String? replyToStatusAuthor,
+    String? replyToStatusMood,
   }) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif. Silakan login ulang.');
@@ -170,26 +174,73 @@ class FirebaseChatService {
     final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
+    final hasStatusRef = replyToStatusId != null && replyToStatusId.trim().isNotEmpty;
     final bodyText = isPing
         ? 'PING!!!'
         : (isVoice ? 'Pesan suara (${audioDurationSec ?? 1}s)' : text.trim());
 
-    await msgRef.set({
+    final payload = <String, dynamic>{
       'senderUid': currentUid,
-      'receiverUid': peerUid,
-      'type': isVoice ? 'voice' : (isPing ? 'ping' : 'text'),
+      'receiverUid': peerUid.trim(),
+      'type': isVoice ? 'voice' : (isPing ? 'ping' : (hasStatusRef ? 'status_comment' : 'text')),
       'text': bodyText,
       'audioBase64': audioBase64 ?? '',
       'audioDurationSec': audioDurationSec ?? 0,
       'isPing': isPing,
       'status': 'D',
       'timestamp': ServerValue.timestamp,
-    });
+    };
+
+    if (hasStatusRef) {
+      payload['replyToStatusId'] = replyToStatusId.trim();
+      payload['replyToStatusContent'] = (replyToStatusContent ?? '').trim();
+      payload['replyToStatusAuthor'] = (replyToStatusAuthor ?? '').trim();
+      payload['replyToStatusMood'] = (replyToStatusMood ?? '').trim();
+    }
+
+    await msgRef.set(payload);
     await _chatsRef.child(chatId).child('meta').set({
       'lastMessage': bodyText,
       'lastSenderUid': currentUid,
       'updatedAt': ServerValue.timestamp,
     });
+  }
+
+  Future<void> commentOnStatus({
+    required String targetUid,
+    required String commentText,
+    required String statusId,
+    required String statusContent,
+    required String statusAuthor,
+    String statusMood = '',
+  }) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif. Silakan login ulang.');
+    }
+    final cleanPeerUid = targetUid.trim();
+    final cleanComment = commentText.trim();
+    if (cleanPeerUid.isEmpty) {
+      throw Exception('UID pemilik status tidak valid.');
+    }
+    if (cleanPeerUid == currentUid) {
+      throw Exception('Tidak dapat mengomentari status sendiri ke chat pribadi.');
+    }
+    if (cleanComment.isEmpty) {
+      throw Exception('Komentar tidak boleh kosong.');
+    }
+
+    try {
+      await sendMessage(
+        peerUid: cleanPeerUid,
+        text: cleanComment,
+        replyToStatusId: statusId,
+        replyToStatusContent: statusContent,
+        replyToStatusAuthor: statusAuthor,
+        replyToStatusMood: statusMood,
+      );
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
   }
 
   Stream<List<Map<String, dynamic>>> streamMessages(String peerUid) {
@@ -258,32 +309,195 @@ class FirebaseChatService {
     required String name,
     required String description,
     List<String> memberUids = const [],
+    String photoBase64 = '',
   }) async {
-    if (currentUid.isEmpty) return;
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      throw Exception('Nama grup tidak boleh kosong.');
+    }
     final groupRef = _groupsRef.push();
     final membersMap = <String, bool>{currentUid: true};
     for (final uid in memberUids) {
-      if (uid.isNotEmpty) membersMap[uid] = true;
+      final cleanUid = uid.trim();
+      if (cleanUid.isNotEmpty) membersMap[cleanUid] = true;
     }
-    await groupRef.set({
-      'name': name.trim(),
-      'description': description.trim().isEmpty ? 'Grup diskusi tau' : description.trim(),
-      'ownerUid': currentUid,
-      'members': membersMap,
-      'lastMessage': 'Grup dibuat',
-      'updatedAt': ServerValue.timestamp,
+    try {
+      await groupRef.set({
+        'name': cleanName,
+        'description': description.trim().isEmpty ? 'Grup diskusi tau' : description.trim(),
+        'photoBase64': photoBase64,
+        'ownerUid': currentUid,
+        'members': membersMap,
+        'lastMessage': 'Grup dibuat',
+        'updatedAt': ServerValue.timestamp,
+      });
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
+  }
+
+  Future<void> updateGroupPhoto({
+    required String groupId,
+    required String photoBase64,
+  }) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) {
+      throw Exception('ID grup tidak valid.');
+    }
+    try {
+      await _groupsRef.child(cleanGroupId).update({
+        'photoBase64': photoBase64,
+        'updatedAt': ServerValue.timestamp,
+      });
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
+  }
+
+  Future<void> updateGroupName({
+    required String groupId,
+    required String newName,
+  }) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanGroupId = groupId.trim();
+    final cleanName = newName.trim();
+    if (cleanGroupId.isEmpty) {
+      throw Exception('ID grup tidak valid.');
+    }
+    if (cleanName.isEmpty) {
+      throw Exception('Nama grup tidak boleh kosong.');
+    }
+    try {
+      await _groupsRef.child(cleanGroupId).update({
+        'name': cleanName,
+        'updatedAt': ServerValue.timestamp,
+      });
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
+  }
+
+  Future<void> deleteGroup(String groupId) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) {
+      throw Exception('ID grup tidak valid.');
+    }
+    try {
+      await _db.ref().update({
+        'groups/$cleanGroupId': null,
+        'group_messages/$cleanGroupId': null,
+      });
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
+  }
+
+  Future<void> addMembersToGroup({
+    required String groupId,
+    required List<String> memberUids,
+  }) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) {
+      throw Exception('ID grup tidak valid.');
+    }
+    final validUids = memberUids
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (validUids.isEmpty) return;
+
+    try {
+      final updates = <String, dynamic>{};
+      for (final uid in validUids) {
+        updates['groups/$cleanGroupId/members/$uid'] = true;
+      }
+      updates['groups/$cleanGroupId/updatedAt'] = ServerValue.timestamp;
+      await _db.ref().update(updates);
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
+  }
+
+  Stream<Set<String>> streamGroupMemberUids(String groupId) {
+    if (groupId.trim().isEmpty) return Stream.value(<String>{});
+    return _groupsRef.child(groupId.trim()).child('members').onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) {
+        return <String>{};
+      }
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final uids = <String>{};
+      raw.forEach((key, val) {
+        if (val == true) {
+          final uid = key.toString().trim();
+          if (uid.isNotEmpty) uids.add(uid);
+        }
+      });
+      return uids;
     });
   }
 
-  Stream<List<Map<String, dynamic>>> streamGroups() {
+  Stream<Map<String, dynamic>?> streamGroupDetail(String groupId) {
+    if (groupId.trim().isEmpty) return Stream.value(null);
+    return _groupsRef.child(groupId.trim()).onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value == null) return null;
+      if (event.snapshot.value is! Map) return null;
+      final item = Map<String, dynamic>.from(event.snapshot.value as Map);
+      item['id'] = groupId.trim();
+      return item;
+    });
+  }
+
+  Stream<List<Map<String, dynamic>>> streamGroups({bool onlyMyGroups = true}) {
+    final myUid = currentUid;
     return _groupsRef.onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.map((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        return item;
-      }).toList();
+      final result = <Map<String, dynamic>>[];
+
+      for (final entry in raw.entries) {
+        if (entry.value is! Map) continue;
+        final item = Map<String, dynamic>.from(entry.value as Map);
+        item['id'] = entry.key.toString();
+
+        final membersRaw = item['members'];
+        final memberUids = <String>{};
+        if (membersRaw is Map) {
+          membersRaw.forEach((k, v) {
+            if (v == true) memberUids.add(k.toString().trim());
+          });
+        }
+
+        if (onlyMyGroups && myUid.isNotEmpty) {
+          final ownerUid = (item['ownerUid'] ?? '').toString().trim();
+          if (!memberUids.contains(myUid) && ownerUid != myUid) {
+            continue;
+          }
+        }
+
+        result.add(item);
+      }
+
+      result.sort((a, b) {
+        final ta = (a['updatedAt'] is int) ? a['updatedAt'] as int : 0;
+        final tb = (b['updatedAt'] is int) ? b['updatedAt'] as int : 0;
+        return tb.compareTo(ta);
+      });
+      return result;
     });
   }
 
@@ -293,25 +507,38 @@ class FirebaseChatService {
     required String text,
     bool isPing = false,
   }) async {
-    if (currentUid.isEmpty) return;
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanGroupId = groupId.trim();
+    if (cleanGroupId.isEmpty) {
+      throw Exception('ID grup tidak valid.');
+    }
     final body = isPing ? 'PING!!!' : text.trim();
-    final msgRef = _groupMessagesRef.child(groupId).push();
-    await msgRef.set({
-      'senderUid': currentUid,
-      'senderName': senderName,
-      'text': body,
-      'isPing': isPing,
-      'status': 'D',
-      'timestamp': ServerValue.timestamp,
-    });
-    await _groupsRef.child(groupId).update({
-      'lastMessage': '$senderName: $body',
-      'updatedAt': ServerValue.timestamp,
-    });
+    if (body.isEmpty) return;
+
+    try {
+      final msgRef = _groupMessagesRef.child(cleanGroupId).push();
+      await msgRef.set({
+        'senderUid': currentUid,
+        'senderName': senderName,
+        'text': body,
+        'isPing': isPing,
+        'status': 'D',
+        'timestamp': ServerValue.timestamp,
+      });
+      await _groupsRef.child(cleanGroupId).update({
+        'lastMessage': '$senderName: $body',
+        'updatedAt': ServerValue.timestamp,
+      });
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
   }
 
   Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
-    return _groupMessagesRef.child(groupId).onValue.map((event) {
+    if (groupId.trim().isEmpty) return const Stream.empty();
+    return _groupMessagesRef.child(groupId.trim()).onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
       final list = raw.entries.map((e) {
@@ -335,21 +562,49 @@ class FirebaseChatService {
     required String content,
     String mood = 'Online',
   }) async {
-    if (currentUid.isEmpty) return;
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanContent = content.trim();
+    if (cleanContent.isEmpty) {
+      throw Exception('Isi status tidak boleh kosong.');
+    }
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final stRef = _statusesRef.push();
-    await stRef.set({
-      'uid': currentUid,
-      'authorName': authorName,
-      'authorPin': authorPin,
-      'content': content.trim(),
-      'mood': mood,
-      'timestamp': ServerValue.timestamp,
-      'expiresAt': nowMs + statusTtlMs,
-    });
-    await _usersRef.child(currentUid).update({
-      'statusMessage': content.trim(),
-    });
+    try {
+      await stRef.set({
+        'uid': currentUid,
+        'authorName': authorName,
+        'authorPin': authorPin,
+        'content': cleanContent,
+        'mood': mood,
+        'timestamp': ServerValue.timestamp,
+        'expiresAt': nowMs + statusTtlMs,
+      });
+      await _usersRef.child(currentUid).update({
+        'statusMessage': cleanContent,
+      });
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
+  }
+
+  Future<void> deleteStatus(String statusId, {String? authorUid}) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanId = statusId.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('ID status tidak valid.');
+    }
+    if (authorUid != null && authorUid.trim().isNotEmpty && authorUid.trim() != currentUid) {
+      throw Exception('Hanya pemilik status yang dapat menghapus status ini.');
+    }
+    try {
+      await _statusesRef.child(cleanId).remove();
+    } catch (e) {
+      throw Exception(_friendlyDbError(e));
+    }
   }
 
   Stream<List<Map<String, dynamic>>> streamStatuses() {
@@ -384,19 +639,16 @@ class FirebaseChatService {
             ? item['expiresAt'] as int
             : (ts > 0 ? ts + statusTtlMs : 0);
 
-        // Cek masa aktif 24 jam
         final isExpired = (expiresAt > 0 && nowMs >= expiresAt) ||
             (ts > 0 && (nowMs - ts) >= statusTtlMs);
 
         if (isExpired) {
-          // Bersihkan status yang sudah lewat 24 jam agar tidak menumpuk
           if (authorUid == currentUid) {
             _statusesRef.child(statusId).remove().catchError((_) {});
           }
           continue;
         }
 
-        // Hanya tampilkan jika pembuat status adalah teman di daftar kontak atau diri sendiri
         if (authorUid.isEmpty || !allowedUids.contains(authorUid)) {
           continue;
         }

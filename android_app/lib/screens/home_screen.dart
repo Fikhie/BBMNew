@@ -10,6 +10,7 @@ import '../main.dart';
 import '../services/auth_service.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
+import 'add_group_members_dialog.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
 import 'group_chat_screen.dart';
@@ -205,6 +206,23 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildGroupAvatarWidget({required String photoBase64, double radius = 22}) {
+    if (photoBase64.isNotEmpty) {
+      try {
+        final bytes = base64Decode(photoBase64);
+        return CircleAvatar(
+          radius: radius,
+          backgroundImage: MemoryImage(bytes),
+        );
+      } catch (_) {}
+    }
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFFF27624),
+      child: Icon(Icons.groups_2_rounded, size: radius * 1.15, color: Colors.white),
+    );
+  }
+
   void _showAddContactDialog() {
     final pinCtrl = TextEditingController();
     showDialog(
@@ -253,29 +271,180 @@ class _HomeScreenState extends State<HomeScreen> {
   void _showCreateGroupDialog() {
     final nameCtrl = TextEditingController();
     final descCtrl = TextEditingController();
+    String selectedPhotoB64 = '';
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: const Text('Buat Grup Baru'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                GestureDetector(
+                  onTap: () async {
+                    try {
+                      final picked = await _picker.pickImage(
+                        source: ImageSource.gallery,
+                        maxWidth: 640,
+                        maxHeight: 640,
+                        imageQuality: 75,
+                      );
+                      if (picked == null) return;
+                      final bytes = await File(picked.path).readAsBytes();
+                      setModalState(() => selectedPhotoB64 = base64Encode(bytes));
+                    } catch (_) {}
+                  },
+                  child: Column(
+                    children: [
+                      _buildGroupAvatarWidget(photoBase64: selectedPhotoB64, radius: 32),
+                      const SizedBox(height: 6),
+                      Text(
+                        selectedPhotoB64.isEmpty ? 'Tambah Foto Grup (Opsional)' : 'Ganti Foto Grup',
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF0098DA)),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Nama Grup',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: descCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Deskripsi Singkat',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              onPressed: () async {
+                if (nameCtrl.text.trim().isEmpty) return;
+                Navigator.pop(ctx);
+                try {
+                  await _chatService.createGroup(
+                    name: nameCtrl.text.trim(),
+                    description: descCtrl.text.trim(),
+                    photoBase64: selectedPhotoB64,
+                  );
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Grup baru berhasil dibuat.')),
+                  );
+                } catch (e) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Gagal membuat grup: $e')),
+                  );
+                }
+              },
+              child: const Text('Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickAndUpdateGroupPhoto(String groupId, ImageSource source) async {
+    try {
+      final picked = await _picker.pickImage(
+        source: source,
+        maxWidth: 640,
+        maxHeight: 640,
+        imageQuality: 75,
+      );
+      if (picked == null) return;
+      final bytes = await File(picked.path).readAsBytes();
+      final b64 = base64Encode(bytes);
+      await _chatService.updateGroupPhoto(groupId: groupId, photoBase64: b64);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto grup berhasil diperbarui.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengubah foto grup: $e')),
+      );
+    }
+  }
+
+  void _showChangeGroupPhotoSheet(String groupId, bool hasPhoto) {
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0098DA)),
+              title: Text(hasPhoto ? 'Ganti Foto dari Galeri' : 'Tambah Foto dari Galeri'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndUpdateGroupPhoto(groupId, ImageSource.gallery);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFFF27624)),
+              title: Text(hasPhoto ? 'Ganti Foto dengan Kamera' : 'Ambil Foto Kamera'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _pickAndUpdateGroupPhoto(groupId, ImageSource.camera);
+              },
+            ),
+            if (hasPhoto)
+              ListTile(
+                leading: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                title: const Text('Hapus Foto Grup'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  try {
+                    await _chatService.updateGroupPhoto(groupId: groupId, photoBase64: '');
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Foto grup dihapus.')),
+                    );
+                  } catch (e) {
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Gagal menghapus foto grup: $e')),
+                    );
+                  }
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showRenameGroupDialog(String groupId, String currentName) {
+    final ctrl = TextEditingController(text: currentName);
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Buat Grup Baru'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Nama Grup',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: descCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Deskripsi Singkat',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
+        title: const Text('Ganti Nama Grup'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: 'Nama Grup Baru',
+            border: OutlineInputBorder(),
+          ),
         ),
         actions: [
           TextButton(
@@ -284,22 +453,66 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           ElevatedButton(
             onPressed: () async {
-              if (nameCtrl.text.trim().isEmpty) return;
+              final nextName = ctrl.text.trim();
+              if (nextName.isEmpty) return;
               Navigator.pop(ctx);
-              await _chatService.createGroup(
-                name: nameCtrl.text.trim(),
-                description: descCtrl.text.trim(),
-              );
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text('Grup baru berhasil dibuat.')),
-              );
+              try {
+                await _chatService.updateGroupName(groupId: groupId, newName: nextName);
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Nama grup berhasil diperbarui.')),
+                );
+              } catch (e) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Gagal mengganti nama grup: $e')),
+                );
+              }
             },
             child: const Text('Simpan'),
           ),
         ],
       ),
     );
+  }
+
+  Future<void> _confirmDeleteGroup(String groupId, String groupName) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Grup'),
+        content: Text(
+          'Hapus grup "$groupName" beserta seluruh riwayat pesannya? Tindakan ini tidak dapat dibatalkan.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus Grup'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await _chatService.deleteGroup(groupId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Grup "$groupName" dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus grup: $e')),
+      );
+    }
   }
 
   void _showPostStatusDialog() {
@@ -363,6 +576,173 @@ class _HomeScreenState extends State<HomeScreen> {
                 );
               },
               child: const Text('Kirim'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteStatus(Map<String, dynamic> st) async {
+    final statusId = (st['id'] ?? '').toString().trim();
+    final authorUid = (st['uid'] ?? '').toString().trim();
+    final content = (st['content'] ?? '').toString().trim();
+    if (statusId.isEmpty) return;
+
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Status'),
+        content: Text(
+          content.isNotEmpty
+              ? 'Hapus status "$content"?'
+              : 'Hapus status ini?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+    try {
+      await _chatService.deleteStatus(statusId, authorUid: authorUid);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Status berhasil dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus status: $e')),
+      );
+    }
+  }
+
+  void _showCommentStatusDialog(Map<String, dynamic> st) {
+    final targetUid = (st['uid'] ?? '').toString().trim();
+    final authorName = (st['authorName'] ?? 'Teman').toString().trim();
+    final authorPin = (st['authorPin'] ?? '').toString().trim();
+    final statusId = (st['id'] ?? '').toString().trim();
+    final statusContent = (st['content'] ?? '').toString().trim();
+    final statusMood = (st['mood'] ?? '').toString().trim();
+
+    if (targetUid.isEmpty) return;
+
+    final commentCtrl = TextEditingController();
+    bool isSending = false;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setModalState) => AlertDialog(
+          title: Text('Komentar Status $authorName'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.5),
+                    borderRadius: BorderRadius.circular(8),
+                    border: const Border(
+                      left: BorderSide(color: Color(0xFFF27624), width: 3),
+                    ),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$authorName${statusMood.isNotEmpty ? ' • $statusMood' : ''}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFFF27624),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        statusContent,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: commentCtrl,
+                  autofocus: true,
+                  maxLines: 3,
+                  decoration: const InputDecoration(
+                    hintText: 'Tulis komentar (akan dikirim ke chat pribadi)...',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isSending ? null : () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton.icon(
+              icon: isSending
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.send_rounded, size: 16),
+              label: const Text('Kirim ke Chat'),
+              onPressed: isSending
+                  ? null
+                  : () async {
+                      final text = commentCtrl.text.trim();
+                      if (text.isEmpty) return;
+                      setModalState(() => isSending = true);
+                      try {
+                        await _chatService.commentOnStatus(
+                          targetUid: targetUid,
+                          commentText: text,
+                          statusId: statusId,
+                          statusContent: statusContent,
+                          statusAuthor: authorName,
+                          statusMood: statusMood,
+                        );
+                        if (!mounted) return;
+                        Navigator.pop(ctx);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => ChatScreen(
+                              peerUid: targetUid,
+                              peerName: authorName,
+                              peerPin: authorPin,
+                            ),
+                          ),
+                        );
+                      } catch (e) {
+                        if (!mounted) return;
+                        setModalState(() => isSending = false);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Gagal mengirim komentar: $e')),
+                        );
+                      }
+                    },
             ),
           ],
         ),
@@ -540,8 +920,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildGroupTab() {
+    final myUid = _chatService.currentUid;
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamGroups(),
+      stream: _chatService.streamGroups(onlyMyGroups: true),
       builder: (context, snapshot) {
         final groups = snapshot.data ?? [];
         if (groups.isEmpty) {
@@ -568,14 +949,68 @@ class _HomeScreenState extends State<HomeScreen> {
             final gId = (g['id'] ?? '').toString();
             final gName = (g['name'] ?? 'Grup tau').toString();
             final lastMsg = (g['lastMessage'] ?? 'Belum ada pesan').toString();
+            final photoB64 = (g['photoBase64'] ?? '').toString();
+            final ownerUid = (g['ownerUid'] ?? '').toString().trim();
+            final isOwner = ownerUid.isEmpty || ownerUid == myUid;
+
             return ListTile(
-              leading: const CircleAvatar(
-                backgroundColor: Color(0xFFF27624),
-                child: Icon(Icons.groups_2_rounded, color: Colors.white),
+              leading: GestureDetector(
+                onTap: () => _showChangeGroupPhotoSheet(gId, photoB64.isNotEmpty),
+                child: _buildGroupAvatarWidget(photoBase64: photoB64, radius: 22),
               ),
               title: Text(gName, style: const TextStyle(fontWeight: FontWeight.bold)),
               subtitle: Text(lastMsg, maxLines: 1, overflow: TextOverflow.ellipsis),
-              trailing: const Icon(Icons.chevron_right_rounded),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFF0098DA)),
+                    tooltip: 'Tambah Anggota',
+                    onPressed: () async {
+                      final added = await showDialog<bool>(
+                        context: context,
+                        builder: (_) => AddGroupMembersDialog(
+                          groupId: gId,
+                          groupName: gName,
+                          chatService: _chatService,
+                        ),
+                      );
+                      if (added == true && mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Anggota ditambahkan ke "$gName".')),
+                        );
+                      }
+                    },
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Kelola Grup',
+                    onSelected: (val) {
+                      if (val == 'photo') {
+                        _showChangeGroupPhotoSheet(gId, photoB64.isNotEmpty);
+                      } else if (val == 'rename') {
+                        _showRenameGroupDialog(gId, gName);
+                      } else if (val == 'delete') {
+                        _confirmDeleteGroup(gId, gName);
+                      }
+                    },
+                    itemBuilder: (ctx) => [
+                      PopupMenuItem(
+                        value: 'photo',
+                        child: Text(photoB64.isNotEmpty ? 'Ganti Foto Grup' : 'Tambah Foto Grup'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'rename',
+                        child: Text('Ganti Nama Grup'),
+                      ),
+                      if (isOwner)
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Hapus Grup', style: TextStyle(color: Colors.redAccent)),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
               onTap: () {
                 Navigator.push(
                   context,
@@ -584,6 +1019,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       groupId: gId,
                       groupName: gName,
                       myName: _myName,
+                      initialPhotoBase64: photoB64,
+                      ownerUid: ownerUid,
                     ),
                   ),
                 );
@@ -594,7 +1031,6 @@ class _HomeScreenState extends State<HomeScreen> {
       },
     );
   }
-
 
   void _showManageServerNoticeDialog(Map<String, dynamic>? current) {
     final badgeCtrl = TextEditingController(text: (current?['badge'] ?? 'SERVER').toString());
@@ -759,6 +1195,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildStatusTab() {
     final isDark = appThemeService.isDarkMode;
+    final myUid = _chatService.currentUid;
     return StreamBuilder<List<Map<String, dynamic>>>(
       stream: _chatService.streamStatuses(),
       builder: (context, snapshot) {
@@ -786,32 +1223,70 @@ class _HomeScreenState extends State<HomeScreen> {
               )
             else
               ...statuses.map((st) {
+                final authorUid = (st['uid'] ?? '').toString().trim();
                 final author = (st['authorName'] ?? 'Pengguna tau').toString();
                 final pin = (st['authorPin'] ?? '').toString();
                 final mood = (st['mood'] ?? 'Online').toString();
                 final content = (st['content'] ?? '').toString();
+                final isOwnStatus = myUid.isNotEmpty && authorUid == myUid;
+
                 return Card(
                   margin: const EdgeInsets.only(bottom: 8),
-                  child: ListTile(
-                    title: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(author, style: const TextStyle(fontWeight: FontWeight.bold)),
-                        Text(
-                          mood,
-                          style: const TextStyle(fontSize: 12, color: Color(0xFFF27624), fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                    subtitle: Column(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const SizedBox(height: 4),
-                        Text(content),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                author,
+                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            Text(
+                              mood,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFFF27624),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(content, style: const TextStyle(fontSize: 14)),
                         if (pin.isNotEmpty) ...[
                           const SizedBox(height: 4),
-                          Text('PIN: $pin', style: const TextStyle(fontSize: 11)),
+                          Text(
+                            'PIN: $pin',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isDark ? Colors.white60 : Colors.black54,
+                            ),
+                          ),
                         ],
+                        const SizedBox(height: 6),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            if (!isOwnStatus && authorUid.isNotEmpty)
+                              TextButton.icon(
+                                icon: const Icon(Icons.reply_rounded, size: 18, color: Color(0xFF0098DA)),
+                                label: const Text('Komentar'),
+                                onPressed: () => _showCommentStatusDialog(st),
+                              ),
+                            if (isOwnStatus)
+                              TextButton.icon(
+                                icon: const Icon(Icons.delete_outline_rounded, size: 18, color: Colors.redAccent),
+                                label: const Text('Hapus', style: TextStyle(color: Colors.redAccent)),
+                                onPressed: () => _confirmDeleteStatus(st),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
