@@ -1,7 +1,7 @@
 name: tau_classic
 description: Aplikasi chat klasik tau dengan PIN, barcode/QR, grup, status, voice note, telpon, video call, suara notifikasi, foto profil, mode gelap/putih, auto-scroll, dan emoji kekinian.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'

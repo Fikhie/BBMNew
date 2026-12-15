@@ -868,7 +868,6 @@ class FirebaseChatService {
     await msgRef.set({
       'senderUid': currentUid,
       'senderName': senderName,
-      'type': isMedia ? cleanMediaType : (isPing ? 'ping' : 'text'),
       'text': body,
       'mediaType': isMedia ? cleanMediaType : '',
       'localMediaPath': isMedia ? (localMediaPath ?? '') : '',
@@ -999,7 +998,7 @@ class FirebaseChatService {
 
       for (final entry in raw.entries) {
         if (entry.value is! Map) continue;
-        final item = Map<dynamic, dynamic>.from(entry.value as Map);
+        final item = Map<String, dynamic>.from(entry.value as Map);
         final key = entry.key.toString();
         if (isStatusExpired(item, nowMs: nowMs)) {
           expiredKeys.add(key);
