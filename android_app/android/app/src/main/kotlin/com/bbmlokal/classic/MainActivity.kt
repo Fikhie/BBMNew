@@ -1,4 +1,4 @@
-package com.tau.classic
+package com.bbmlokal.classic
 
 import io.flutter.embedding.android.FlutterActivity
 
