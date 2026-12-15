@@ -21,18 +21,14 @@ class PinBarcodeScreen extends StatefulWidget {
 
 class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBindingObserver {
   final FirebaseChatService _chatService = FirebaseChatService();
-  final MobileScannerController _scannerController = MobileScannerController(
-    detectionSpeed: DetectionSpeed.normal,
-    facing: CameraFacing.back,
-    torchEnabled: false,
-    autoStart: false,
-  );
+  MobileScannerController? _scannerController;
 
   bool _scanMode = false;
   bool _savingScan = false;
   bool _startingCamera = false;
   bool _cameraReady = false;
   bool _cameraPermissionDenied = false;
+  int _scannerSessionKey = 0;
   String? _cameraErrorText;
   String? _lastScannedRaw;
 
@@ -46,7 +42,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_scanMode) return;
     if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      _safeStopCamera();
+      _disposeScannerController(markNotReady: true);
     } else if (state == AppLifecycleState.resumed && !_cameraPermissionDenied) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _scanMode && !_cameraPermissionDenied) {
@@ -56,24 +52,36 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     }
   }
 
-  Future<void> _safeStopCamera() async {
-    try {
-      await _scannerController.stop();
-    } catch (_) {}
-    if (mounted) {
+  Future<void> _disposeScannerController({bool markNotReady = true}) async {
+    final ctrl = _scannerController;
+    _scannerController = null;
+    if (markNotReady && mounted) {
       setState(() => _cameraReady = false);
+    }
+    if (ctrl != null) {
+      try {
+        await ctrl.stop();
+      } catch (_) {}
+      try {
+        await ctrl.dispose();
+      } catch (_) {}
     }
   }
 
   String _friendlyCameraError(Object error) {
     final msg = error.toString().toLowerCase();
-    if (msg.contains('null object reference') || msg.contains('nullpointerexception')) {
-      return 'Kamera perangkat belum siap atau sedang dipakai aplikasi lain. Coba tutup aplikasi kamera lain lalu tekan Muat Ulang Kamera.';
+    if (msg.contains('null object reference') ||
+        msg.contains('nullpointerexception') ||
+        msg.contains('camera') ||
+        msg.contains('busy') ||
+        msg.contains('in use') ||
+        msg.contains('already in use')) {
+      return 'Kamera belum siap atau sedang dipakai aplikasi lain. Tutup aplikasi kamera/perekam lain lalu tekan Muat Ulang Kamera.';
     }
     if (msg.contains('permission')) {
       return 'Izin kamera belum diberikan. Izinkan akses kamera untuk memindai barcode/QR.';
     }
-    return 'Kamera tidak dapat dibuka saat ini. Silakan coba muat ulang kamera.';
+    return 'Kamera belum siap atau sedang dipakai aplikasi lain. Silakan coba muat ulang kamera.';
   }
 
   Future<void> _activateCameraScanner() async {
@@ -103,19 +111,38 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         return;
       }
 
-      if (!mounted || !_scanMode) return;
-      setState(() => _cameraReady = true);
-
-      await Future.delayed(const Duration(milliseconds: 150));
+      await _disposeScannerController(markNotReady: false);
       if (!mounted || !_scanMode) return;
 
-      await _scannerController.start();
+      final newCtrl = MobileScannerController(
+        detectionSpeed: DetectionSpeed.normal,
+        facing: CameraFacing.back,
+        torchEnabled: false,
+        autoStart: true,
+      );
+
+      setState(() {
+        _scannerController = newCtrl;
+        _scannerSessionKey++;
+        _cameraReady = true;
+      });
+
+      await Future.delayed(const Duration(milliseconds: 220));
+      if (!mounted || !_scanMode || _scannerController != newCtrl) return;
+
+      try {
+        await newCtrl.start();
+      } catch (_) {
+        // autoStart: true sering kali sudah menginisialisasi kamera langsung pada widget
+      }
+
       if (!mounted) return;
       setState(() {
         _startingCamera = false;
         _cameraErrorText = null;
       });
     } catch (e) {
+      await _disposeScannerController(markNotReady: false);
       if (!mounted) return;
       setState(() {
         _startingCamera = false;
@@ -140,7 +167,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   }
 
   Future<void> _switchToCodeMode() async {
-    await _safeStopCamera();
+    await _disposeScannerController(markNotReady: true);
     if (!mounted) return;
     setState(() {
       _scanMode = false;
@@ -212,14 +239,14 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _safeStopCamera();
-    _scannerController.dispose();
+    _disposeScannerController(markNotReady: false);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final qrPayload = 'TAU_PIN:${widget.pin}';
+    final activeController = _scannerController;
 
     return Scaffold(
       backgroundColor: const Color(0xFF14171C),
@@ -228,13 +255,13 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         foregroundColor: Colors.white,
         title: Text(_scanMode ? 'Scan Barcode PIN' : 'Barcode PIN Saya'),
         actions: [
-          if (_scanMode && !_cameraPermissionDenied)
+          if (_scanMode && !_cameraPermissionDenied && activeController != null)
             IconButton(
               icon: const Icon(Icons.flash_on_rounded, color: Colors.amber),
               tooltip: 'Flash Kamera',
               onPressed: () async {
                 try {
-                  await _scannerController.toggleTorch();
+                  await activeController.toggleTorch();
                 } catch (_) {}
               },
             ),
@@ -299,9 +326,10 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                             ),
                           ),
                         )
-                      else if (_cameraReady)
+                      else if (_cameraReady && activeController != null)
                         MobileScanner(
-                          controller: _scannerController,
+                          key: ValueKey('scanner_$_scannerSessionKey'),
+                          controller: activeController,
                           onDetect: _onBarcodeDetected,
                           errorBuilder: (context, error, child) {
                             final rawMsg = error.errorDetails?.message ?? error.errorCode.name;

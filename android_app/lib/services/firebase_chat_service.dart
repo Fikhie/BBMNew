@@ -7,8 +7,6 @@ class FirebaseChatService {
 
   static const int statusTtlMs = 24 * 60 * 60 * 1000; // 24 jam
 
-  // Ganti nilai di bawah ini dengan UID atau Email akun khusus Anda (pemilik pemberitahuan server).
-  // Jika masih kosong (''), seluruh akun login sementara diizinkan hingga Anda mengisi UID/Email Anda.
   static const String serverNoticeOwnerUid = '';
   static const String serverNoticeOwnerEmail = '';
 
@@ -465,12 +463,18 @@ class FirebaseChatService {
     });
   }
 
+  // Catatan: Lampiran foto dan video TIDAK diunggah ke server Firebase.
+  // Hanya metadata/ringkasan pesan & path lokal/p2p yang dikirim lewat sinyal agar server tetap ringan.
   Future<void> sendMessage({
     required String peerUid,
     required String text,
     bool isPing = false,
     String? audioBase64,
     int? audioDurationSec,
+    String? mediaType, // 'photo' | 'video' | null
+    String? localMediaPath,
+    String? mediaCaption,
+    int? mediaSizeKb,
   }) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif. Silakan login ulang.');
@@ -481,15 +485,34 @@ class FirebaseChatService {
     final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
-    final bodyText = isPing
-        ? 'PING!!!'
-        : (isVoice ? 'Pesan suara (${audioDurationSec ?? 1}s)' : text.trim());
+    final cleanMediaType = (mediaType ?? '').trim().toLowerCase();
+    final isMedia = cleanMediaType == 'photo' || cleanMediaType == 'video';
+
+    String bodyText;
+    if (isPing) {
+      bodyText = 'PING!!!';
+    } else if (isVoice) {
+      bodyText = 'Pesan suara (${audioDurationSec ?? 1}s)';
+    } else if (isMedia) {
+      final label = cleanMediaType == 'video' ? 'Video' : 'Foto';
+      final cap = (mediaCaption ?? text).trim();
+      final sizeInfo = (mediaSizeKb != null && mediaSizeKb > 0) ? ' • ${mediaSizeKb}KB' : '';
+      bodyText = cap.isNotEmpty ? '$label ($sizeInfo): $cap' : 'Lampiran $label$sizeInfo';
+    } else {
+      bodyText = text.trim();
+    }
 
     await msgRef.set({
       'senderUid': currentUid,
       'receiverUid': peerUid,
-      'type': isVoice ? 'voice' : (isPing ? 'ping' : 'text'),
+      'type': isMedia
+          ? cleanMediaType
+          : (isVoice ? 'voice' : (isPing ? 'ping' : 'text')),
       'text': bodyText,
+      'mediaType': isMedia ? cleanMediaType : '',
+      'localMediaPath': isMedia ? (localMediaPath ?? '') : '',
+      'mediaSizeKb': isMedia ? (mediaSizeKb ?? 0) : 0,
+      'directPeerOnly': isMedia ? true : false,
       'audioBase64': audioBase64 ?? '',
       'audioDurationSec': audioDurationSec ?? 0,
       'isPing': isPing,
@@ -546,9 +569,15 @@ class FirebaseChatService {
     required String callType,
   }) async {
     final callId = buildChatId(currentUid, peerUid);
+    final me = await _getCurrentUserProfile();
+    final callerName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
+        .toString()
+        .trim();
+
     await _callsRef.child(callId).set({
       'callId': callId,
       'callerUid': currentUid,
+      'callerName': callerName.isEmpty ? 'Pengguna tau' : callerName,
       'calleeUid': peerUid,
       'peerName': peerName,
       'callType': callType,
@@ -809,19 +838,42 @@ class FirebaseChatService {
     });
   }
 
+  // Lampiran foto & video grup juga disimpan lokal / antar-HP saja tanpa upload file media ke server.
   Future<void> sendGroupMessage({
     required String groupId,
     required String senderName,
     required String text,
     bool isPing = false,
+    String? mediaType, // 'photo' | 'video' | null
+    String? localMediaPath,
+    int? mediaSizeKb,
   }) async {
     if (currentUid.isEmpty) return;
-    final body = isPing ? 'PING!!!' : text.trim();
+    final cleanMediaType = (mediaType ?? '').trim().toLowerCase();
+    final isMedia = cleanMediaType == 'photo' || cleanMediaType == 'video';
+
+    String body;
+    if (isPing) {
+      body = 'PING!!!';
+    } else if (isMedia) {
+      final label = cleanMediaType == 'video' ? 'Video' : 'Foto';
+      final cap = text.trim();
+      final sizeInfo = (mediaSizeKb != null && mediaSizeKb > 0) ? ' • ${mediaSizeKb}KB' : '';
+      body = cap.isNotEmpty ? '$label ($sizeInfo): $cap' : 'Lampiran $label$sizeInfo';
+    } else {
+      body = text.trim();
+    }
+
     final msgRef = _groupMessagesRef.child(groupId).push();
     await msgRef.set({
       'senderUid': currentUid,
       'senderName': senderName,
+      'type': isMedia ? cleanMediaType : (isPing ? 'ping' : 'text'),
       'text': body,
+      'mediaType': isMedia ? cleanMediaType : '',
+      'localMediaPath': isMedia ? (localMediaPath ?? '') : '',
+      'mediaSizeKb': isMedia ? (mediaSizeKb ?? 0) : 0,
+      'directPeerOnly': isMedia ? true : false,
       'isPing': isPing,
       'status': 'D',
       'timestamp': ServerValue.timestamp,
@@ -850,7 +902,6 @@ class FirebaseChatService {
     });
   }
 
-  // --- FITUR STATUS (BERLAKU 24 JAM + KOMENTAR TEMAN) ---
   bool isStatusExpired(Map<dynamic, dynamic> st, {int? nowMs}) {
     final currentTime = nowMs ?? DateTime.now().millisecondsSinceEpoch;
     final rawTs = st['timestamp'];
@@ -948,7 +999,7 @@ class FirebaseChatService {
 
       for (final entry in raw.entries) {
         if (entry.value is! Map) continue;
-        final item = Map<String, dynamic>.from(entry.value as Map);
+        final item = Map<dynamic, dynamic>.from(entry.value as Map);
         final key = entry.key.toString();
         if (isStatusExpired(item, nowMs: nowMs)) {
           expiredKeys.add(key);

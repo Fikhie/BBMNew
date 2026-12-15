@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:vibration/vibration.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
@@ -30,6 +31,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   final ScrollController _scrollCtrl = ScrollController();
 
   late String _currentGroupName;
+  bool _compactingMedia = false;
+  String? _pendingMediaType; // 'photo' | 'video'
+  String? _pendingLocalPath;
+  int _pendingSizeKb = 0;
+  final Map<String, String> _localMediaCacheByMsgId = {};
 
   @override
   void initState() {
@@ -37,9 +43,88 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     _currentGroupName = widget.groupName;
   }
 
+  Future<String> _saveCompressedPhotoLocal(String rawPath) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final targetDir = Directory('${dir.path}/tau_group_media_local');
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+    final targetFile = File('${targetDir.path}/gphoto_${DateTime.now().millisecondsSinceEpoch}.jpg');
+    final bytes = await File(rawPath).readAsBytes();
+    await targetFile.writeAsBytes(bytes, flush: true);
+    return targetFile.path;
+  }
+
+  Future<String> _saveLocalVideoCopy(String rawPath) async {
+    final dir = await getApplicationDocumentsDirectory();
+    final targetDir = Directory('${dir.path}/tau_group_media_local');
+    if (!await targetDir.exists()) {
+      await targetDir.create(recursive: true);
+    }
+    final ext = rawPath.split('.').last.toLowerCase();
+    final safeExt = (ext == 'mp4' || ext == 'mov' || ext == 'mkv' || ext == '3gp') ? ext : 'mp4';
+    final targetFile = File('${targetDir.path}/gvideo_${DateTime.now().millisecondsSinceEpoch}.$safeExt');
+    await File(rawPath).copy(targetFile.path);
+    return targetFile.path;
+  }
+
+  Future<void> _pickLocalAttachment(String mediaType) async {
+    if (_compactingMedia) return;
+    setState(() => _compactingMedia = true);
+    try {
+      if (mediaType == 'photo') {
+        final picked = await _picker.pickImage(
+          source: ImageSource.gallery,
+          maxWidth: 960,
+          maxHeight: 960,
+          imageQuality: 60,
+        );
+        if (picked == null) return;
+        final savedPath = await _saveCompressedPhotoLocal(picked.path);
+        final sizeBytes = await File(savedPath).length();
+        if (!mounted) return;
+        setState(() {
+          _pendingMediaType = 'photo';
+          _pendingLocalPath = savedPath;
+          _pendingSizeKb = (sizeBytes / 1024).ceil().clamp(1, 999999);
+        });
+      } else {
+        final picked = await _picker.pickVideo(
+          source: ImageSource.gallery,
+          maxDuration: const Duration(seconds: 30),
+        );
+        if (picked == null) return;
+        final savedPath = await _saveLocalVideoCopy(picked.path);
+        final sizeBytes = await File(savedPath).length();
+        if (!mounted) return;
+        setState(() {
+          _pendingMediaType = 'video';
+          _pendingLocalPath = savedPath;
+          _pendingSizeKb = (sizeBytes / 1024).ceil().clamp(1, 999999);
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyiapkan lampiran: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _compactingMedia = false);
+    }
+  }
+
+  void _clearPendingAttachment() {
+    setState(() {
+      _pendingMediaType = null;
+      _pendingLocalPath = null;
+      _pendingSizeKb = 0;
+    });
+  }
+
   Future<void> _send({bool isPing = false}) async {
     final text = _msgCtrl.text.trim();
-    if (!isPing && text.isEmpty) return;
+    final hasMedia = !isPing && _pendingMediaType != null && _pendingLocalPath != null;
+    if (!isPing && !hasMedia && text.isEmpty) return;
     if (!isPing) _msgCtrl.clear();
 
     if (isPing) {
@@ -49,11 +134,21 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       await _soundService.playChatNotification(isPing: true);
     }
 
+    final mediaTypeToSend = hasMedia ? _pendingMediaType : null;
+    final localPathToSend = hasMedia ? _pendingLocalPath : null;
+    final sizeKbToSend = hasMedia ? _pendingSizeKb : null;
+    if (hasMedia) {
+      _clearPendingAttachment();
+    }
+
     await _chatService.sendGroupMessage(
       groupId: widget.groupId,
       senderName: widget.myName,
       text: isPing ? 'PING!!!' : text,
       isPing: isPing,
+      mediaType: mediaTypeToSend,
+      localMediaPath: localPathToSend,
+      mediaSizeKb: sizeKbToSend,
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -617,6 +712,10 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                     _showMembersSheet(groupData, isAdmin);
                   } else if (value == 'ping') {
                     await _send(isPing: true);
+                  } else if (value == 'photo') {
+                    await _pickLocalAttachment('photo');
+                  } else if (value == 'video') {
+                    await _pickLocalAttachment('video');
                   } else if (value == 'change_photo') {
                     _showGroupPhotoSheet();
                   } else if (value == 'rename_group') {
@@ -646,6 +745,26 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                           Icon(Icons.notifications_active_rounded, color: Color(0xFFF27624), size: 20),
                           SizedBox(width: 10),
                           Text('PING!!!'),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: 'photo',
+                      child: Row(
+                        children: [
+                          Icon(Icons.image_rounded, color: Color(0xFF0098DA), size: 20),
+                          SizedBox(width: 10),
+                          Text('Lampiran Foto (Antar HP)'),
+                        ],
+                      ),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: 'video',
+                      child: Row(
+                        children: [
+                          Icon(Icons.videocam_rounded, color: Color(0xFF0098DA), size: 20),
+                          SizedBox(width: 10),
+                          Text('Lampiran Video (Antar HP)'),
                         ],
                       ),
                     ),
@@ -784,13 +903,80 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         final senderName = (m['senderName'] ?? 'Anggota').toString();
                         final text = (m['text'] ?? '').toString();
                         final isPing = m['isPing'] == true;
+                        final mediaType = (m['mediaType'] ?? '').toString().toLowerCase();
+                        final msgId = (m['id'] ?? '').toString();
+                        final rawLocalPath = (m['localMediaPath'] ?? '').toString();
+
+                        if (isMe && rawLocalPath.isNotEmpty && msgId.isNotEmpty) {
+                          _localMediaCacheByMsgId[msgId] = rawLocalPath;
+                        }
+                        final effectiveLocalPath = rawLocalPath.isNotEmpty
+                            ? rawLocalPath
+                            : (_localMediaCacheByMsgId[msgId] ?? '');
+                        final hasLocalFile = effectiveLocalPath.isNotEmpty && File(effectiveLocalPath).existsSync();
+
+                        Widget mediaPreview = const SizedBox.shrink();
+                        if (mediaType == 'photo') {
+                          mediaPreview = Padding(
+                            padding: const EdgeInsets.only(top: 4, bottom: 6),
+                            child: hasLocalFile
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.file(
+                                      File(effectiveLocalPath),
+                                      width: 210,
+                                      height: 150,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  )
+                                : Container(
+                                    width: 210,
+                                    height: 100,
+                                    decoration: BoxDecoration(
+                                      color: Colors.black26,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: const Center(
+                                      child: Text(
+                                        'Foto antar-HP (tidak disimpan di server)',
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(fontSize: 11.5, color: Colors.white70),
+                                      ),
+                                    ),
+                                  ),
+                          );
+                        } else if (mediaType == 'video') {
+                          mediaPreview = Container(
+                            width: 220,
+                            margin: const EdgeInsets.only(top: 4, bottom: 6),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.black38,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.play_circle_fill_rounded, color: Colors.amber, size: 28),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    hasLocalFile
+                                        ? 'Video terkompresi lokal siap diputar'
+                                        : 'Video antar-HP (tanpa upload server)',
+                                    style: const TextStyle(fontSize: 12, color: Colors.white),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }
 
                         return Align(
                           alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
                           child: Container(
                             margin: const EdgeInsets.only(bottom: 8),
                             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                            constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+                            constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.76),
                             decoration: BoxDecoration(
                               color: isPing
                                   ? const Color(0xFFF27624)
@@ -809,6 +995,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                                       color: Colors.amber,
                                     ),
                                   ),
+                                mediaPreview,
                                 Text(
                                   text,
                                   style: TextStyle(
@@ -826,11 +1013,47 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                   },
                 ),
               ),
+              if (_pendingMediaType != null && _pendingLocalPath != null)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  color: const Color(0xFF232B36),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _pendingMediaType == 'video' ? Icons.videocam_rounded : Icons.image_rounded,
+                        color: Colors.amber,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Siap kirim ${_pendingMediaType == 'video' ? 'Video' : 'Foto'} ($_pendingSizeKb KB) • Antar-HP saja (tanpa upload server)',
+                          style: const TextStyle(fontSize: 12, color: Colors.white),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, color: Colors.redAccent),
+                        onPressed: _clearPendingAttachment,
+                      ),
+                    ],
+                  ),
+                ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                 color: const Color(0xFF1A2028),
                 child: Row(
                   children: [
+                    IconButton(
+                      icon: const Icon(Icons.image_outlined, color: Color(0xFF0098DA)),
+                      tooltip: 'Lampiran Foto',
+                      onPressed: _compactingMedia ? null : () => _pickLocalAttachment('photo'),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.videocam_outlined, color: Color(0xFF0098DA)),
+                      tooltip: 'Lampiran Video',
+                      onPressed: _compactingMedia ? null : () => _pickLocalAttachment('video'),
+                    ),
                     Expanded(
                       child: TextField(
                         controller: _msgCtrl,

@@ -35,10 +35,12 @@ class _HomeScreenState extends State<HomeScreen> {
   String _myStatus = 'Aktif di tau';
   String _myPhotoBase64 = '';
   StreamSubscription<DatabaseEvent>? _callSub;
+  StreamSubscription<DatabaseEvent>? _messageAlertSub;
   Timer? _statusExpiryTimer;
   String? _lastPromptedCallId;
+  final Map<String, int> _lastAlertedMsgTsByChat = {};
+  bool _initialMsgSnapshotLoaded = false;
 
-  // Mode pilih nama/akun chat di menu Chat (aktif setelah tekan lama)
   final Set<String> _selectedChatUids = {};
   bool _isDeletingChats = false;
 
@@ -49,11 +51,129 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadProfile();
     _listenIncomingCalls();
+    _listenIncomingMessageAlerts();
     _chatService.cleanupExpiredStatuses();
     _statusExpiryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       _chatService.cleanupExpiredStatuses();
       if (mounted && _selectedIndex == 2) {
         setState(() {});
+      }
+    });
+  }
+
+  void _showInAppAlertBanner({
+    required String title,
+    required String body,
+    Color badgeColor = const Color(0xFF0098DA),
+    IconData icon = Icons.notifications_active_rounded,
+  }) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF1E293B),
+        duration: const Duration(seconds: 4),
+        content: Row(
+          children: [
+            CircleAvatar(
+              radius: 16,
+              backgroundColor: badgeColor,
+              child: Icon(icon, size: 17, color: Colors.white),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    body,
+                    style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _listenIncomingMessageAlerts() {
+    final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
+    if (myUid.isEmpty) return;
+
+    _messageAlertSub = FirebaseDatabase.instance.ref('chats').onValue.listen((event) {
+      if (!mounted || !event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
+        return;
+      }
+      final chatsMap = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      String? newestSenderName;
+      String? newestText;
+      bool newestIsPing = false;
+      int newestTs = 0;
+
+      for (final entry in chatsMap.entries) {
+        final chatId = entry.key.toString();
+        if (!chatId.contains(myUid) || entry.value is! Map) continue;
+        final chatRoot = Map<dynamic, dynamic>.from(entry.value as Map);
+        if (chatRoot['messages'] is! Map) continue;
+
+        final msgsMap = Map<dynamic, dynamic>.from(chatRoot['messages'] as Map);
+        int maxIncomingTs = _lastAlertedMsgTsByChat[chatId] ?? 0;
+        String? foundText;
+        bool foundPing = false;
+
+        for (final mEntry in msgsMap.entries) {
+          if (mEntry.value is! Map) continue;
+          final msg = Map<dynamic, dynamic>.from(mEntry.value as Map);
+          final senderUid = (msg['senderUid'] ?? '').toString();
+          final status = (msg['status'] ?? 'D').toString().toUpperCase();
+          final rawTs = msg['timestamp'];
+          final ts = rawTs is int ? rawTs : (rawTs is num ? rawTs.toInt() : 0);
+
+          if (senderUid != myUid && status != 'R' && ts > maxIncomingTs) {
+            maxIncomingTs = ts;
+            foundText = (msg['text'] ?? 'Pesan baru').toString();
+            foundPing = msg['isPing'] == true;
+          }
+        }
+
+        if (!_initialMsgSnapshotLoaded) {
+          _lastAlertedMsgTsByChat[chatId] = maxIncomingTs;
+        } else if (foundText != null && maxIncomingTs > (_lastAlertedMsgTsByChat[chatId] ?? 0)) {
+          _lastAlertedMsgTsByChat[chatId] = maxIncomingTs;
+          if (maxIncomingTs >= newestTs) {
+            newestTs = maxIncomingTs;
+            newestText = foundText;
+            newestIsPing = foundPing;
+            newestSenderName = 'Pesan Baru tau';
+          }
+        }
+      }
+
+      if (!_initialMsgSnapshotLoaded) {
+        _initialMsgSnapshotLoaded = true;
+        return;
+      }
+
+      if (newestText != null) {
+        _soundService.playChatNotification(isPing: newestIsPing);
+        _showInAppAlertBanner(
+          title: newestIsPing ? 'PING!!! Baru Masuk' : (newestSenderName ?? 'Pesan Baru'),
+          body: newestText,
+          badgeColor: newestIsPing ? const Color(0xFFF27624) : const Color(0xFF0098DA),
+          icon: newestIsPing ? Icons.notifications_active_rounded : Icons.chat_bubble_rounded,
+        );
       }
     });
   }
@@ -133,14 +253,21 @@ class _HomeScreenState extends State<HomeScreen> {
         if (calleeUid == myUid && status == 'calling' && _lastPromptedCallId != callId) {
           _lastPromptedCallId = callId;
           final callerUid = (data['callerUid'] ?? '').toString();
+          final callerName = (data['callerName'] ?? callerUid).toString();
           final isVideo = (data['callType'] ?? 'audio').toString() == 'video';
           _soundService.startCallRingtone();
+          _showInAppAlertBanner(
+            title: isVideo ? 'Panggilan Video Call Masuk' : 'Panggilan Telpon Masuk',
+            body: 'Dari $callerName — ketuk Jawab atau Tolak.',
+            badgeColor: const Color(0xFFF27624),
+            icon: isVideo ? Icons.videocam_rounded : Icons.call_rounded,
+          );
           showDialog(
             context: context,
             barrierDismissible: false,
             builder: (ctx) => AlertDialog(
               title: Text(isVideo ? 'Video Call Masuk' : 'Telpon Masuk'),
-              content: Text('Panggilan dari pengguna PIN/UID: $callerUid'),
+              content: Text('Panggilan dari $callerName'),
               actions: [
                 TextButton(
                   onPressed: () async {
@@ -161,7 +288,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       MaterialPageRoute(
                         builder: (_) => CallScreen(
                           peerUid: callerUid,
-                          peerName: 'Penelepon tau',
+                          peerName: callerName,
                           peerPin: '',
                           isVideo: isVideo,
                         ),
@@ -1345,6 +1472,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _statusExpiryTimer?.cancel();
+    _messageAlertSub?.cancel();
     _callSub?.cancel();
     super.dispose();
   }
