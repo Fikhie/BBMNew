@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class FirebaseChatService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
@@ -24,6 +26,38 @@ class FirebaseChatService {
     return uidMatch || emailMatch;
   }
 
+
+  static final Set<String> _notifiedSoundMsgIds = <String>{};
+  static final Map<String, int> _lastSoundPlayedMsByKey = <String, int>{};
+  static int _globalLastSoundMs = 0;
+
+  static bool canPlayNotificationForMessage(String uniqueKey) {
+    final cleanKey = uniqueKey.trim();
+    if (cleanKey.isEmpty) return false;
+    if (_notifiedSoundMsgIds.contains(cleanKey)) {
+      return false;
+    }
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final prevForKey = _lastSoundPlayedMsByKey[cleanKey] ?? 0;
+    if (nowMs - prevForKey < 2000) {
+      return false;
+    }
+    if (nowMs - _globalLastSoundMs < 450) {
+      return false;
+    }
+
+    _notifiedSoundMsgIds.add(cleanKey);
+    _lastSoundPlayedMsByKey[cleanKey] = nowMs;
+    _globalLastSoundMs = nowMs;
+
+    if (_notifiedSoundMsgIds.length > 500) {
+      final oldest = _notifiedSoundMsgIds.take(200).toList();
+      _notifiedSoundMsgIds.removeAll(oldest);
+    }
+    return true;
+  }
+
   DatabaseReference get _usersRef => _db.ref('users');
   DatabaseReference get _contactsRef => _db.ref('contacts/$currentUid');
   DatabaseReference get _contactRequestsRef => _db.ref('contact_requests');
@@ -36,6 +70,42 @@ class FirebaseChatService {
   String buildChatId(String uidA, String uidB) {
     final sorted = [uidA, uidB]..sort();
     return '${sorted[0]}_${sorted[1]}';
+  }
+
+
+  String _hiddenPeersPrefKey(String uid) => 'tau_hidden_chat_peers_v1_$uid';
+
+  Future<Set<String>> getHiddenChatPeers() async {
+    if (currentUid.isEmpty) return <String>{};
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final rawList = prefs.getStringList(_hiddenPeersPrefKey(currentUid)) ?? const <String>[];
+      return rawList.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet();
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
+  Future<void> hideChatPeers(Iterable<String> peerUids) async {
+    if (currentUid.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final current = await getHiddenChatPeers();
+      current.addAll(peerUids.map((e) => e.trim()).where((e) => e.isNotEmpty));
+      await prefs.setStringList(_hiddenPeersPrefKey(currentUid), current.toList());
+    } catch (_) {}
+  }
+
+  Future<void> unhideChatPeer(String peerUid) async {
+    final clean = peerUid.trim();
+    if (currentUid.isEmpty || clean.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final current = await getHiddenChatPeers();
+      if (current.remove(clean)) {
+        await prefs.setStringList(_hiddenPeersPrefKey(currentUid), current.toList());
+      }
+    } catch (_) {}
   }
 
   Future<Map<String, dynamic>?> _getCurrentUserProfile() async {
@@ -173,6 +243,49 @@ class FirebaseChatService {
   }
 
   // Konfirmasi Terima atau Tolak dari HP pemilik PIN.
+
+  Future<void> skipContactRequest(String requesterUid) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+    final cleanReqUid = requesterUid.trim();
+    if (cleanReqUid.isEmpty) {
+      throw Exception('UID pengirim permintaan tidak valid.');
+    }
+
+    try {
+      final reqSnap = await _contactRequestsRef.child(currentUid).child(cleanReqUid).get();
+      Map<dynamic, dynamic> reqData = {};
+      if (reqSnap.exists && reqSnap.value is Map) {
+        reqData = Map<dynamic, dynamic>.from(reqSnap.value as Map);
+      }
+
+      final reqPin = _normalizePin((reqData['requesterPin'] ?? '').toString());
+      final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
+      final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
+      final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
+
+      await _db.ref().update({
+        'contact_requests/$currentUid/$cleanReqUid': null,
+        'contacts/$currentUid/$cleanReqUid': {
+          'uid': cleanReqUid,
+          'pin': reqPin,
+          'name': reqName,
+          'statusMessage': reqStatusMsg,
+          'photoBase64': reqPhoto,
+          'friendStatus': 'pending',
+          'status': 'pending',
+          'isPending': true,
+          'isSkipped': true,
+          'skippedAt': ServerValue.timestamp,
+          'addedAt': ServerValue.timestamp,
+        },
+      });
+    } catch (e) {
+      throw Exception(_formatConnectionError(e, 'Gagal melewatkan permintaan'));
+    }
+  }
+
   Future<void> respondContactRequest({
     required String requesterUid,
     required bool accept,
@@ -265,6 +378,54 @@ class FirebaseChatService {
   }
 
   // Ringkasan pesan terakhir & status sudah dibaca ('R' / 'D') untuk tampilan menu Chat.
+
+  Stream<List<Map<String, dynamic>>> streamChatList() {
+    if (currentUid.isEmpty) return const Stream.empty();
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      Set<String> hiddenPeers = await getHiddenChatPeers();
+      List<Map<String, dynamic>> latestContacts = const [];
+
+      void emitFiltered() {
+        if (controller.isClosed) return;
+        final filtered = latestContacts.where((c) {
+          final uid = (c['uid'] ?? '').toString().trim();
+          return uid.isNotEmpty && !hiddenPeers.contains(uid);
+        }).toList();
+        controller.add(filtered);
+      }
+
+      final sub = _contactsRef.onValue.listen(
+        (event) async {
+          hiddenPeers = await getHiddenChatPeers();
+          if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
+            latestContacts = const [];
+            emitFiltered();
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          latestContacts = raw.entries.where((e) => e.value is Map).map((e) {
+            final item = Map<String, dynamic>.from(e.value as Map);
+            item['uid'] = e.key.toString();
+            final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
+                .toString()
+                .trim()
+                .toLowerCase();
+            final isPending = rawFriendStatus == 'pending' || item['isPending'] == true;
+            item['friendStatus'] = isPending ? 'pending' : 'accepted';
+            item['isPending'] = isPending;
+            return item;
+          }).toList();
+          emitFiltered();
+        },
+        onError: (err) {
+          if (!controller.isClosed) controller.addError(err);
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
+    });
+  }
+
   Stream<Map<String, dynamic>?> streamChatSummary(String peerUid) {
     if (currentUid.isEmpty || peerUid.trim().isEmpty) {
       return Stream.value(null);
