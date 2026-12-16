@@ -10,7 +10,7 @@ import '../main.dart';
 import '../services/auth_service.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
-import '../services/tau_notification_and_timeline_2.dart';
+import '../services/tau_notification_service.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
 import 'contact_request_confirm_helper.dart';
@@ -200,7 +200,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Hapus Chat'),
-        content: Text('Hapus ${targets.length} riwayat chat terpilih?'),
+        content: Text('Hapus \${targets.length} riwayat chat terpilih?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -222,7 +222,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
       _clearChatSelection();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${targets.length} chat berhasil dihapus.')),
+        SnackBar(content: Text('\${targets.length} chat berhasil dihapus.')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -1213,7 +1213,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 tooltip: 'Batal pilih',
                 onPressed: _isDeletingChats ? null : _clearChatSelection,
               ),
-              title: Text('${_selectedChatUids.length} chat dipilih'),
+              title: Text('\${_selectedChatUids.length} chat dipilih'),
               actions: [
                 IconButton(
                   icon: _isDeletingChats

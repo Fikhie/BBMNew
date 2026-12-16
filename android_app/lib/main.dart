@@ -4,9 +4,13 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
+import 'services/tau_notification_service.dart';
 import 'services/theme_service.dart';
 
 final ThemeService appThemeService = ThemeService();
+final GlobalKey<NavigatorState> tauNavigatorKey = GlobalKey<NavigatorState>();
+final StreamController<String> tauNotificationTapCtrl =
+    StreamController<String>.broadcast();
 
 void main() {
   runZonedGuarded(() async {
@@ -22,6 +26,18 @@ void main() {
     } catch (e) {
       initError = e.toString();
     }
+
+    try {
+      await TauNotificationService.instance
+          .init(
+            onSelectNotification: (payload) {
+              if (payload != null && payload.trim().isNotEmpty) {
+                tauNotificationTapCtrl.add(payload.trim());
+              }
+            },
+          )
+          .timeout(const Duration(seconds: 6));
+    } catch (_) {}
 
     runApp(TauClassicApp(initError: initError));
 
@@ -42,6 +58,7 @@ class TauClassicApp extends StatelessWidget {
       animation: appThemeService,
       builder: (context, _) {
         return MaterialApp(
+          navigatorKey: tauNavigatorKey,
           title: 'tau',
           debugShowCheckedModeBanner: false,
           theme: appThemeService.lightTheme,
