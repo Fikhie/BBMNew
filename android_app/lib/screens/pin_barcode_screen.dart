@@ -314,7 +314,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         MobileScanner(
           controller: _scannerController,
           onDetect: _onDetect,
-          errorBuilder: (context, error) {
+          errorBuilder: (context, error, child) {
             return Center(
               child: Padding(
                 padding: const EdgeInsets.all(14),
