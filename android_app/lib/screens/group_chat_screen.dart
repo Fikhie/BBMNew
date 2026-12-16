@@ -65,6 +65,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       final senderUid = (m['senderUid'] ?? '').toString();
       if (id.isEmpty || senderUid == myUid || _seenMsgIds.contains(id)) continue;
       _seenMsgIds.add(id);
+      final uniqueKey = 'group:${widget.groupId}:$id';
+      if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
       _soundService.playChatNotification(isPing: m['isPing'] == true);
     }
   }
@@ -92,7 +94,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       if (await Vibration.hasVibrator() ?? false) {
         Vibration.vibrate(duration: 300);
       }
-      await _soundService.playChatNotification(isPing: true);
     }
     await _chatService.sendGroupMessage(
       groupId: widget.groupId,

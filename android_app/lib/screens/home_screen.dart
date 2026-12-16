@@ -514,7 +514,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildChatTab() {
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamContacts(),
+      stream: _chatService.streamChatList(),
       builder: (context, snapshot) {
         final contacts = snapshot.data ?? [];
         return Column(
@@ -590,10 +590,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                       ),
                                     ),
                               onLongPress: () => _toggleChatSelection(peerUid),
-                              onTap: () {
+                              onTap: () async {
                                 if (_isChatSelectionMode) {
                                   _toggleChatSelection(peerUid);
                                 } else {
+                                  await _chatService.unhideChatPeer(peerUid);
+                                  if (!mounted) return;
                                   Navigator.push(
                                     context,
                                     MaterialPageRoute(
@@ -1034,7 +1036,9 @@ class _HomeScreenState extends State<HomeScreen> {
                               IconButton(
                                 icon: const Icon(Icons.chat_bubble_rounded),
                                 tooltip: 'Chat',
-                                onPressed: () {
+                                onPressed: () async {
+                                  await _chatService.unhideChatPeer(peerUid);
+                                  if (!mounted) return;
                                   Navigator.push(
                                     context,
                                     MaterialPageRoute(

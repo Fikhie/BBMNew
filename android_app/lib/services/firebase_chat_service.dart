@@ -7,8 +7,6 @@ class FirebaseChatService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
 
-  // Ganti nilai di bawah ini dengan UID atau Email akun khusus Anda (pemilik pemberitahuan server).
-  // Jika masih kosong (''), seluruh akun login sementara diizinkan hingga Anda mengisi UID/Email Anda.
   static const String serverNoticeOwnerUid = '';
   static const String serverNoticeOwnerEmail = '';
 
@@ -25,7 +23,6 @@ class FirebaseChatService {
     final emailMatch = hasEmailFilter && (user.email ?? '').trim().toLowerCase() == serverNoticeOwnerEmail.trim().toLowerCase();
     return uidMatch || emailMatch;
   }
-
 
   static final Set<String> _notifiedSoundMsgIds = <String>{};
   static final Map<String, int> _lastSoundPlayedMsByKey = <String, int>{};
@@ -72,6 +69,15 @@ class FirebaseChatService {
     return '${sorted[0]}_${sorted[1]}';
   }
 
+  String _normalizePin(String rawPin) {
+    return rawPin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  }
+
+  String _formatConnectionError(Object error, String prefix) {
+    final raw = error.toString().trim();
+    if (raw.isEmpty) return prefix;
+    return '$prefix: $raw';
+  }
 
   String _hiddenPeersPrefKey(String uid) => 'tau_hidden_chat_peers_v1_$uid';
 
@@ -130,7 +136,7 @@ class FirebaseChatService {
   }
 
   Future<Map<String, dynamic>?> findUserByPin(String pin) async {
-    final cleanPin = pin.trim().toUpperCase();
+    final cleanPin = _normalizePin(pin);
     final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
     if (!snap.exists || snap.value == null) return null;
     final raw = Map<dynamic, dynamic>.from(snap.value as Map);
@@ -140,14 +146,11 @@ class FirebaseChatService {
     return data;
   }
 
-  // Mengirim permintaan tambah teman lewat PIN:
-  // - Di HP pengirim: langsung muncul di daftar kontak dengan status 'pending' ('Pending').
-  // - Di HP pemilik PIN: masuk ke 'contact_requests/<targetUid>/<currentUid>' untuk konfirmasi Terima / Tolak.
   Future<String> addContactByPin(String pin) async {
     if (currentUid.isEmpty) {
       throw Exception('Anda belum login ke akun tau.');
     }
-    final cleanPin = pin.trim().toUpperCase();
+    final cleanPin = _normalizePin(pin);
     final target = await findUserByPin(cleanPin);
     if (target == null) {
       throw Exception('PIN $cleanPin tidak ditemukan di server.');
@@ -159,6 +162,8 @@ class FirebaseChatService {
     if (targetUid == currentUid) {
       throw Exception('Tidak dapat menambahkan PIN sendiri.');
     }
+
+    await unhideChatPeer(targetUid);
 
     final existingSnap = await _contactsRef.child(targetUid).get();
     if (existingSnap.exists && existingSnap.value is Map) {
@@ -176,12 +181,12 @@ class FirebaseChatService {
     final myName = (me?['name'] ?? _auth.currentUser?.displayName ?? _auth.currentUser?.email ?? 'Pengguna tau')
         .toString()
         .trim();
-    final myPin = (me?['pin'] ?? '').toString().trim().toUpperCase();
+    final myPin = _normalizePin((me?['pin'] ?? '').toString());
     final myStatusMsg = (me?['statusMessage'] ?? 'Tersedia di tau').toString();
     final myPhoto = (me?['photoBase64'] ?? '').toString();
 
     final targetName = (target['name'] ?? 'Pengguna tau').toString();
-    final targetPin = (target['pin'] ?? cleanPin).toString().trim().toUpperCase();
+    final targetPin = _normalizePin((target['pin'] ?? cleanPin).toString());
     final targetStatusMsg = (target['statusMessage'] ?? 'Tersedia di tau').toString();
     final targetPhoto = (target['photoBase64'] ?? '').toString();
 
@@ -216,7 +221,6 @@ class FirebaseChatService {
     return 'pending';
   }
 
-  // Stream permintaan masuk di HP pemilik PIN untuk ditampilkan sebagai konfirmasi Terima / Tolak.
   Stream<List<Map<String, dynamic>>> streamIncomingContactRequests() {
     if (currentUid.isEmpty) return const Stream.empty();
     return _contactRequestsRef.child(currentUid).onValue.map((event) {
@@ -241,8 +245,6 @@ class FirebaseChatService {
       return list;
     });
   }
-
-  // Konfirmasi Terima atau Tolak dari HP pemilik PIN.
 
   Future<void> skipContactRequest(String requesterUid) async {
     if (currentUid.isEmpty) {
@@ -313,12 +315,12 @@ class FirebaseChatService {
     }
 
     final me = await _getCurrentUserProfile();
-    final myPin = (me?['pin'] ?? reqData['targetPin'] ?? '').toString().trim().toUpperCase();
+    final myPin = _normalizePin((me?['pin'] ?? reqData['targetPin'] ?? '').toString());
     final myName = (me?['name'] ?? reqData['targetName'] ?? _auth.currentUser?.email ?? 'Pengguna tau').toString();
     final myStatusMsg = (me?['statusMessage'] ?? reqData['targetStatusMessage'] ?? 'Tersedia di tau').toString();
     final myPhoto = (me?['photoBase64'] ?? reqData['targetPhotoBase64'] ?? '').toString();
 
-    final reqPin = (reqData['requesterPin'] ?? '').toString().trim().toUpperCase();
+    final reqPin = _normalizePin((reqData['requesterPin'] ?? '').toString());
     final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
     final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
     final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
@@ -362,7 +364,7 @@ class FirebaseChatService {
     return _contactsRef.onValue.map((event) {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.map((e) {
+      return raw.entries.where((e) => e.value is Map).map((e) {
         final item = Map<String, dynamic>.from(e.value as Map);
         item['uid'] = e.key.toString();
         final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
@@ -376,8 +378,6 @@ class FirebaseChatService {
       }).toList();
     });
   }
-
-  // Ringkasan pesan terakhir & status sudah dibaca ('R' / 'D') untuk tampilan menu Chat.
 
   Stream<List<Map<String, dynamic>>> streamChatList() {
     if (currentUid.isEmpty) return const Stream.empty();
@@ -495,6 +495,7 @@ class FirebaseChatService {
     if (peerUid.trim().isEmpty) {
       throw Exception('UID tujuan chat kosong.');
     }
+    await unhideChatPeer(peerUid);
     final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
@@ -557,11 +558,10 @@ class FirebaseChatService {
     });
   }
 
-  // --- CALL SIGNALING (VOICE CALL & VIDEO CALL) ---
   Future<String> startCall({
     required String peerUid,
     required String peerName,
-    required String callType, // 'audio' atau 'video'
+    required String callType,
   }) async {
     final callId = buildChatId(currentUid, peerUid);
     await _callsRef.child(callId).set({
@@ -585,7 +585,6 @@ class FirebaseChatService {
 
   DatabaseReference callRef(String callId) => _callsRef.child(callId);
 
-  // --- FITUR GROUP ---
   Future<void> createGroup({
     required String name,
     required String description,
@@ -605,6 +604,30 @@ class FirebaseChatService {
       'lastMessage': 'Grup dibuat',
       'updatedAt': ServerValue.timestamp,
     });
+  }
+
+  bool isGroupAdminMap(Map<dynamic, dynamic>? groupData, String uid) {
+    if (groupData == null || uid.trim().isEmpty) return false;
+    final cleanUid = uid.trim();
+    if ((groupData['ownerUid'] ?? '').toString().trim() == cleanUid) {
+      return true;
+    }
+    final admins = groupData['admins'];
+    if (admins is Map && admins[cleanUid] == true) {
+      return true;
+    }
+    return false;
+  }
+
+  bool isGroupMemberMap(Map<dynamic, dynamic>? groupData, String uid) {
+    if (groupData == null || uid.trim().isEmpty) return false;
+    final cleanUid = uid.trim();
+    if (isGroupAdminMap(groupData, cleanUid)) return true;
+    final members = groupData['members'];
+    if (members is Map && members[cleanUid] == true) {
+      return true;
+    }
+    return false;
   }
 
   Stream<List<Map<String, dynamic>>> streamGroups() {
@@ -660,7 +683,6 @@ class FirebaseChatService {
     });
   }
 
-  // --- FITUR STATUS ---
   Future<void> postStatus({
     required String authorName,
     required String authorPin,
@@ -760,6 +782,7 @@ class FirebaseChatService {
       throw Exception('UID kontak tidak valid.');
     }
     await _contactsRef.child(cleanUid).remove();
+    await unhideChatPeer(cleanUid);
   }
 
   Future<void> deleteMultipleChats(Iterable<String> peerUids) async {
@@ -772,6 +795,7 @@ class FirebaseChatService {
         .toSet();
     if (uniquePeers.isEmpty) return;
 
+    await hideChatPeers(uniquePeers);
     final updates = <String, dynamic>{};
     for (final peerUid in uniquePeers) {
       final chatId = buildChatId(currentUid, peerUid);
@@ -788,6 +812,7 @@ class FirebaseChatService {
     if (cleanPeerUid.isEmpty) {
       throw Exception('UID tujuan chat tidak valid.');
     }
+    await hideChatPeers([cleanPeerUid]);
     final chatId = buildChatId(currentUid, cleanPeerUid);
     await _chatsRef.child(chatId).remove();
   }

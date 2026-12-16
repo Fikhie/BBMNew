@@ -32,7 +32,6 @@ class _ChatScreenState extends State<ChatScreen> {
   final SoundService _soundService = SoundService();
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  bool _showEmoji = false;
   int _lastCount = 0;
   final AudioRecorder _recorder = AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
@@ -57,6 +56,8 @@ class _ChatScreenState extends State<ChatScreen> {
       final senderUid = (m['senderUid'] ?? '').toString();
       if (msgId.isEmpty || senderUid == myUid || _notifiedMsgIds.contains(msgId)) continue;
       _notifiedMsgIds.add(msgId);
+      final uniqueKey = '${widget.peerUid}:$msgId';
+      if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
       final isPing = m['isPing'] == true;
       _soundService.playChatNotification(isPing: isPing);
     }
@@ -67,6 +68,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (text.isEmpty) return;
     _msgCtrl.clear();
     try {
+      await _chatService.unhideChatPeer(widget.peerUid);
       await _chatService.sendMessage(peerUid: widget.peerUid, text: text);
       _scrollToBottom();
     } catch (e) {
@@ -97,7 +99,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (await Vibration.hasVibrator() ?? false) {
       Vibration.vibrate(duration: 350);
     }
-    await _soundService.playChatNotification(isPing: true);
+    await _chatService.unhideChatPeer(widget.peerUid);
     await _chatService.sendMessage(
       peerUid: widget.peerUid,
       text: 'PING!!!',
@@ -117,6 +119,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (path != null && File(path).existsSync()) {
         final bytes = await File(path).readAsBytes();
         final b64 = base64Encode(bytes);
+        await _chatService.unhideChatPeer(widget.peerUid);
         await _chatService.sendMessage(
           peerUid: widget.peerUid,
           text: 'Pesan suara (${duration}s)',
