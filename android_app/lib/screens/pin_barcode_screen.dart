@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -20,11 +21,14 @@ class PinBarcodeScreen extends StatefulWidget {
 
 class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBindingObserver {
   final FirebaseChatService _chatService = FirebaseChatService();
-  late final MobileScannerController _scannerController;
+  late MobileScannerController _scannerController;
 
   bool _isSubmitting = false;
   bool _permissionGranted = false;
   bool _checkingPermission = true;
+  bool _startingCamera = false;
+  bool _torchOn = false;
+  int _scannerKeySeed = 0;
   String? _cameraError;
   String? _lastScannedPin;
   DateTime? _lastScanTime;
@@ -33,27 +37,57 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _scannerController = MobileScannerController(
+    _scannerController = _createController();
+    _initCamera();
+  }
+
+  MobileScannerController _createController() {
+    return MobileScannerController(
       detectionSpeed: DetectionSpeed.normal,
       facing: CameraFacing.back,
       torchEnabled: false,
       autoStart: false,
     );
-    _initCamera();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_permissionGranted) return;
     if (state == AppLifecycleState.resumed) {
-      _startScannerSafely();
+      unawaited(_restartScannerFresh(delay: const Duration(milliseconds: 250)));
     } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
-      _scannerController.stop().catchError((_) {});
+      unawaited(_stopScannerSafely());
     }
   }
 
-  Future<void> _startScannerSafely() async {
+  Future<void> _stopScannerSafely() async {
     try {
+      await _scannerController.stop();
+    } catch (_) {}
+  }
+
+  Future<void> _restartScannerFresh({Duration delay = const Duration(milliseconds: 200)}) async {
+    if (_startingCamera || !mounted) return;
+    _startingCamera = true;
+    try {
+      try {
+        await _scannerController.stop();
+      } catch (_) {}
+      try {
+        await _scannerController.dispose();
+      } catch (_) {}
+
+      if (!mounted) return;
+      _scannerController = _createController();
+      setState(() {
+        _scannerKeySeed++;
+        _cameraError = null;
+        _torchOn = false;
+      });
+
+      await Future<void>.delayed(delay);
+      if (!mounted || !_permissionGranted) return;
+
       await _scannerController.start();
       if (mounted) {
         setState(() {
@@ -63,9 +97,11 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     } catch (e) {
       if (mounted) {
         setState(() {
-          _cameraError = 'Kamera tidak dapat dimulai: $e';
+          _cameraError = 'Kamera gagal dimulai: $e';
         });
       }
+    } finally {
+      _startingCamera = false;
     }
   }
 
@@ -88,7 +124,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
           _permissionGranted = true;
           _checkingPermission = false;
         });
-        await _startScannerSafely();
+        await _restartScannerFresh(delay: const Duration(milliseconds: 250));
       } else if (status.isPermanentlyDenied) {
         setState(() {
           _permissionGranted = false;
@@ -110,6 +146,18 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         _cameraError = 'Gagal memeriksa izin kamera: $e';
       });
     }
+  }
+
+  String _formatScannerError(MobileScannerException error) {
+    final codeName = error.errorCode.name;
+    final details = (error.errorDetails?.message ?? '').trim();
+    if (details.isNotEmpty && details.toLowerCase() != codeName.toLowerCase()) {
+      return '$codeName ($details)';
+    }
+    if (codeName.toLowerCase().contains('generic')) {
+      return 'Generic error (perangkat/kamera sedang sibuk atau belum siap). Coba tutup aplikasi kamera lain atau tekan Mulai Ulang Kamera.';
+    }
+    return 'Error kamera: $codeName';
   }
 
   String _extractPin(String rawValue) {
@@ -254,7 +302,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _scannerController.dispose();
+    unawaited(_scannerController.dispose());
     super.dispose();
   }
 
@@ -292,9 +340,9 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
               alignment: WrapAlignment.center,
               children: [
                 ElevatedButton.icon(
-                  onPressed: _initCamera,
+                  onPressed: () => _restartScannerFresh(delay: const Duration(milliseconds: 300)),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('Coba Lagi'),
+                  label: const Text('Mulai Ulang Kamera'),
                 ),
                 OutlinedButton.icon(
                   onPressed: () => openAppSettings(),
@@ -312,6 +360,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       fit: StackFit.expand,
       children: [
         MobileScanner(
+          key: ValueKey('tau_scanner_$_scannerKeySeed'),
           controller: _scannerController,
           onDetect: _onDetect,
           errorBuilder: (context, error, child) {
@@ -324,14 +373,15 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                     const Icon(Icons.videocam_off_rounded, color: Colors.redAccent, size: 36),
                     const SizedBox(height: 6),
                     Text(
-                      'Error kamera: ${error.errorCode.name}',
+                      _formatScannerError(error),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 12),
                     ),
                     const SizedBox(height: 8),
-                    ElevatedButton(
-                      onPressed: _startScannerSafely,
-                      child: const Text('Mulai Ulang Kamera'),
+                    ElevatedButton.icon(
+                      onPressed: () => _restartScannerFresh(delay: const Duration(milliseconds: 350)),
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('Mulai Ulang Kamera'),
                     ),
                   ],
                 ),
@@ -372,9 +422,16 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
         actions: [
           if (_permissionGranted)
             IconButton(
-              icon: const Icon(Icons.flash_on_rounded),
+              icon: Icon(_torchOn ? Icons.flash_off_rounded : Icons.flash_on_rounded),
               tooltip: 'Senter Kamera',
-              onPressed: () => _scannerController.toggleTorch().catchError((_) {}),
+              onPressed: () async {
+                try {
+                  await _scannerController.toggleTorch();
+                  if (mounted) {
+                    setState(() => _torchOn = !_torchOn);
+                  }
+                } catch (_) {}
+              },
             ),
           IconButton(
             icon: const Icon(Icons.keyboard_rounded),
