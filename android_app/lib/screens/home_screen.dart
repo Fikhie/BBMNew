@@ -35,12 +35,9 @@ class _HomeScreenState extends State<HomeScreen> {
   String _myStatus = 'Aktif di tau';
   String _myPhotoBase64 = '';
   StreamSubscription<DatabaseEvent>? _callSub;
-  StreamSubscription<DatabaseEvent>? _messageAlertSub;
-  Timer? _statusExpiryTimer;
   String? _lastPromptedCallId;
-  final Map<String, int> _lastAlertedMsgTsByChat = {};
-  bool _initialMsgSnapshotLoaded = false;
 
+  // Mode pilih banyak chat di menu Chat (aktif setelah tekan lama)
   final Set<String> _selectedChatUids = {};
   bool _isDeletingChats = false;
 
@@ -51,131 +48,6 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadProfile();
     _listenIncomingCalls();
-    _listenIncomingMessageAlerts();
-    _chatService.cleanupExpiredStatuses();
-    _statusExpiryTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      _chatService.cleanupExpiredStatuses();
-      if (mounted && _selectedIndex == 2) {
-        setState(() {});
-      }
-    });
-  }
-
-  void _showInAppAlertBanner({
-    required String title,
-    required String body,
-    Color badgeColor = const Color(0xFF0098DA),
-    IconData icon = Icons.notifications_active_rounded,
-  }) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xFF1E293B),
-        duration: const Duration(seconds: 4),
-        content: Row(
-          children: [
-            CircleAvatar(
-              radius: 16,
-              backgroundColor: badgeColor,
-              child: Icon(icon, size: 17, color: Colors.white),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    body,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12.5),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _listenIncomingMessageAlerts() {
-    final myUid = FirebaseAuth.instance.currentUser?.uid ?? '';
-    if (myUid.isEmpty) return;
-
-    _messageAlertSub = FirebaseDatabase.instance.ref('chats').onValue.listen((event) {
-      if (!mounted || !event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
-        return;
-      }
-      final chatsMap = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      String? newestSenderName;
-      String? newestText;
-      bool newestIsPing = false;
-      int newestTs = 0;
-
-      for (final entry in chatsMap.entries) {
-        final chatId = entry.key.toString();
-        if (!chatId.contains(myUid) || entry.value is! Map) continue;
-        final chatRoot = Map<dynamic, dynamic>.from(entry.value as Map);
-        if (chatRoot['messages'] is! Map) continue;
-
-        final msgsMap = Map<dynamic, dynamic>.from(chatRoot['messages'] as Map);
-        int maxIncomingTs = _lastAlertedMsgTsByChat[chatId] ?? 0;
-        String? foundText;
-        bool foundPing = false;
-
-        for (final mEntry in msgsMap.entries) {
-          if (mEntry.value is! Map) continue;
-          final msg = Map<dynamic, dynamic>.from(mEntry.value as Map);
-          final senderUid = (msg['senderUid'] ?? '').toString();
-          final status = (msg['status'] ?? 'D').toString().toUpperCase();
-          final rawTs = msg['timestamp'];
-          final ts = rawTs is int ? rawTs : (rawTs is num ? rawTs.toInt() : 0);
-
-          if (senderUid != myUid && status != 'R' && ts > maxIncomingTs) {
-            maxIncomingTs = ts;
-            foundText = (msg['text'] ?? 'Pesan baru').toString();
-            foundPing = msg['isPing'] == true;
-          }
-        }
-
-        if (!_initialMsgSnapshotLoaded) {
-          _lastAlertedMsgTsByChat[chatId] = maxIncomingTs;
-        } else if (foundText != null && maxIncomingTs > (_lastAlertedMsgTsByChat[chatId] ?? 0)) {
-          _lastAlertedMsgTsByChat[chatId] = maxIncomingTs;
-          if (maxIncomingTs >= newestTs) {
-            newestTs = maxIncomingTs;
-            newestText = foundText;
-            newestIsPing = foundPing;
-            newestSenderName = 'Pesan Baru tau';
-          }
-        }
-      }
-
-      if (!_initialMsgSnapshotLoaded) {
-        _initialMsgSnapshotLoaded = true;
-        return;
-      }
-
-      if (newestText != null) {
-        _soundService.playChatNotification(isPing: newestIsPing);
-        _showInAppAlertBanner(
-          title: newestIsPing ? 'PING!!! Baru Masuk' : (newestSenderName ?? 'Pesan Baru'),
-          body: newestText,
-          badgeColor: newestIsPing ? const Color(0xFFF27624) : const Color(0xFF0098DA),
-          icon: newestIsPing ? Icons.notifications_active_rounded : Icons.chat_bubble_rounded,
-        );
-      }
-    });
   }
 
   void _toggleChatSelection(String uid) {
@@ -202,8 +74,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Shortcut Chat'),
-        content: Text('Hapus ${targets.length} shortcut chat terpilih dari tab Chat? (Daftar kontak tidak dihapus)'),
+        title: const Text('Hapus Chat'),
+        content: Text('Hapus ${targets.length} riwayat chat terpilih?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -225,12 +97,12 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
       _clearChatSelection();
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('${targets.length} shortcut chat dihapus (kontak tetap ada).')),
+        SnackBar(content: Text('${targets.length} chat berhasil dihapus.')),
       );
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menghapus shortcut chat: $e')),
+        SnackBar(content: Text('Gagal menghapus chat: $e')),
       );
     } finally {
       if (mounted) setState(() => _isDeletingChats = false);
@@ -251,21 +123,14 @@ class _HomeScreenState extends State<HomeScreen> {
         if (calleeUid == myUid && status == 'calling' && _lastPromptedCallId != callId) {
           _lastPromptedCallId = callId;
           final callerUid = (data['callerUid'] ?? '').toString();
-          final callerName = (data['callerName'] ?? callerUid).toString();
           final isVideo = (data['callType'] ?? 'audio').toString() == 'video';
           _soundService.startCallRingtone();
-          _showInAppAlertBanner(
-            title: isVideo ? 'Panggilan Video Call Masuk' : 'Panggilan Telpon Masuk',
-            body: 'Dari $callerName — ketuk Jawab atau Tolak.',
-            badgeColor: const Color(0xFFF27624),
-            icon: isVideo ? Icons.videocam_rounded : Icons.call_rounded,
-          );
           showDialog(
             context: context,
             barrierDismissible: false,
             builder: (ctx) => AlertDialog(
               title: Text(isVideo ? 'Video Call Masuk' : 'Telpon Masuk'),
-              content: Text('Panggilan dari $callerName'),
+              content: Text('Panggilan dari pengguna PIN/UID: $callerUid'),
               actions: [
                 TextButton(
                   onPressed: () async {
@@ -286,7 +151,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       MaterialPageRoute(
                         builder: (_) => CallScreen(
                           peerUid: callerUid,
-                          peerName: callerName,
+                          peerName: 'Penelepon tau',
                           peerPin: '',
                           isVideo: isVideo,
                         ),
@@ -500,60 +365,42 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _showPostStatusDialog() {
-    final statusCtrl = TextEditingController();
-    final customMoodCtrl = TextEditingController();
-    const presetMoods = ['Online', 'Sibuk', 'Di Lapangan', 'Santai', 'Custom'];
-    String selectedMood = presetMoods.contains(_myStatus) ? _myStatus : 'Online';
-
+    final statusCtrl = TextEditingController(text: _myStatus);
+    String selectedMood = 'Online';
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) => AlertDialog(
-          title: const Text('Update Status (24 Jam)'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: statusCtrl,
-                  autofocus: true,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    hintText: 'Tulis status terbaru Anda (otomatis hilang setelah 24 jam)...',
-                    border: OutlineInputBorder(),
-                  ),
+          title: const Text('Perbarui Status tau'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: statusCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  hintText: 'Tulis status terbaru Anda...',
+                  border: OutlineInputBorder(),
                 ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  value: selectedMood,
-                  decoration: const InputDecoration(
-                    labelText: 'Mode Status',
-                    border: OutlineInputBorder(),
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'Online', child: Text('Online')),
-                    DropdownMenuItem(value: 'Sibuk', child: Text('Sibuk')),
-                    DropdownMenuItem(value: 'Di Lapangan', child: Text('Di Lapangan')),
-                    DropdownMenuItem(value: 'Santai', child: Text('Santai')),
-                    DropdownMenuItem(value: 'Custom', child: Text('Tulis Sendiri (Custom)')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) setModalState(() => selectedMood = val);
-                  },
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                value: selectedMood,
+                decoration: const InputDecoration(
+                  labelText: 'Mode Status',
+                  border: OutlineInputBorder(),
                 ),
-                if (selectedMood == 'Custom') ...[
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: customMoodCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Mode Status Custom',
-                      hintText: 'Contoh: Sedang Bertani / Menyetir / Istirahat',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
+                items: const [
+                  DropdownMenuItem(value: 'Online', child: Text('Online')),
+                  DropdownMenuItem(value: 'Sibuk', child: Text('Sibuk')),
+                  DropdownMenuItem(value: 'Di Lapangan', child: Text('Di Lapangan')),
+                  DropdownMenuItem(value: 'Santai', child: Text('Santai')),
                 ],
-              ],
-            ),
+                onChanged: (val) {
+                  if (val != null) setModalState(() => selectedMood = val);
+                },
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -564,153 +411,23 @@ class _HomeScreenState extends State<HomeScreen> {
               onPressed: () async {
                 final text = statusCtrl.text.trim();
                 if (text.isEmpty) return;
-                final moodFinal = selectedMood == 'Custom'
-                    ? (customMoodCtrl.text.trim().isEmpty ? 'Custom' : customMoodCtrl.text.trim())
-                    : selectedMood;
                 Navigator.pop(ctx);
                 await _chatService.postStatus(
                   authorName: _myName,
                   authorPin: _myPin,
                   content: text,
-                  mood: moodFinal,
+                  mood: selectedMood,
                 );
                 if (!mounted) return;
                 setState(() => _myStatus = text);
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Status dipublikasikan (berlaku 24 jam).')),
+                  const SnackBar(content: Text('Status berhasil dipublikasikan.')),
                 );
               },
               child: const Text('Kirim'),
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  void _showStatusCommentsSheet(Map<String, dynamic> statusItem) {
-    final statusId = (statusItem['id'] ?? '').toString();
-    final authorName = (statusItem['authorName'] ?? 'Pengguna tau').toString();
-    final content = (statusItem['content'] ?? '').toString();
-    final commentCtrl = TextEditingController();
-    bool sending = false;
-
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setSheetState) {
-          return Padding(
-            padding: EdgeInsets.only(
-              left: 16,
-              right: 16,
-              top: 16,
-              bottom: MediaQuery.of(context).viewInsets.bottom + 16,
-            ),
-            child: StreamBuilder<List<Map<String, dynamic>>>(
-              stream: _chatService.streamStatuses(),
-              builder: (context, snap) {
-                final latestStatuses = snap.data ?? [];
-                final matched = latestStatuses.firstWhere(
-                  (s) => (s['id'] ?? '').toString() == statusId,
-                  orElse: () => statusItem,
-                );
-                final comments = (matched['commentsList'] as List<dynamic>? ?? [])
-                    .map((e) => Map<String, dynamic>.from(e as Map))
-                    .toList();
-
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Komentar Status $authorName',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      content,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 12.5, color: Colors.grey),
-                    ),
-                    const Divider(height: 18),
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxHeight: MediaQuery.of(context).size.height * 0.35,
-                      ),
-                      child: comments.isEmpty
-                          ? const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 16),
-                              child: Center(child: Text('Belum ada komentar. Jadilah yang pertama berkomentar.')),
-                            )
-                          : ListView.separated(
-                              shrinkWrap: true,
-                              itemCount: comments.length,
-                              separatorBuilder: (_, __) => const Divider(height: 1),
-                              itemBuilder: (context, idx) {
-                                final c = comments[idx];
-                                final cAuthor = (c['authorName'] ?? 'Teman tau').toString();
-                                final cText = (c['text'] ?? '').toString();
-                                return ListTile(
-                                  dense: true,
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(cAuthor, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
-                                  subtitle: Text(cText),
-                                );
-                              },
-                            ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: commentCtrl,
-                            textInputAction: TextInputAction.send,
-                            decoration: const InputDecoration(
-                              hintText: 'Tulis komentar untuk status ini...',
-                              border: OutlineInputBorder(),
-                              isDense: true,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ElevatedButton(
-                          onPressed: sending
-                              ? null
-                              : () async {
-                                  final txt = commentCtrl.text.trim();
-                                  if (txt.isEmpty) return;
-                                  setSheetState(() => sending = true);
-                                  try {
-                                    await _chatService.addStatusComment(
-                                      statusId: statusId,
-                                      commentText: txt,
-                                    );
-                                    commentCtrl.clear();
-                                  } catch (e) {
-                                    if (context.mounted) {
-                                      ScaffoldMessenger.of(context).showSnackBar(
-                                        SnackBar(content: Text('Gagal mengirim komentar: $e')),
-                                      );
-                                    }
-                                  } finally {
-                                    if (context.mounted) {
-                                      setSheetState(() => sending = false);
-                                    }
-                                  }
-                                },
-                          child: const Text('Kirim'),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              },
-            ),
-          );
-        },
       ),
     );
   }
@@ -766,7 +483,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Hapus Kontak'),
-        content: Text('Hapus "$contactName" dari daftar kontak? Shortcut chat tetap dipertahankan.'),
+        content: Text('Hapus "$contactName" dari daftar kontak Anda?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -775,7 +492,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hapus Kontak'),
+            child: const Text('Hapus'),
           ),
         ],
       ),
@@ -785,7 +502,7 @@ class _HomeScreenState extends State<HomeScreen> {
       await _chatService.deleteContact(contactUid);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Kontak "$contactName" dihapus (shortcut chat tetap ada).')),
+        SnackBar(content: Text('Kontak "$contactName" dihapus.')),
       );
     } catch (e) {
       if (!mounted) return;
@@ -797,9 +514,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildChatTab() {
     return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamChatShortcuts(),
+      stream: _chatService.streamContacts(),
       builder: (context, snapshot) {
-        final chatPeers = snapshot.data ?? [];
+        final contacts = snapshot.data ?? [];
         return Column(
           children: [
             ContactRequestConfirmHelper.buildIncomingRequestsBanner(
@@ -807,15 +524,15 @@ class _HomeScreenState extends State<HomeScreen> {
               chatService: _chatService,
             ),
             Expanded(
-              child: chatPeers.isEmpty
+              child: contacts.isEmpty
                   ? const Center(
-                      child: Text('Belum ada shortcut chat. Tambahkan kontak lewat PIN atau QR.'),
+                      child: Text('Belum ada obrolan. Tambahkan kontak lewat PIN atau QR.'),
                     )
                   : ListView.separated(
-                      itemCount: chatPeers.length,
+                      itemCount: contacts.length,
                       separatorBuilder: (_, __) => const Divider(height: 1),
                       itemBuilder: (context, index) {
-                        final c = chatPeers[index];
+                        final c = contacts[index];
                         final name = (c['name'] ?? 'Kontak').toString();
                         final pin = (c['pin'] ?? '').toString();
                         final peerUid = (c['uid'] ?? '').toString();
@@ -832,7 +549,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
                             final messageSummary = lastMessage.isNotEmpty
                                 ? (isSentByMe ? 'Anda: $lastMessage' : lastMessage)
-                                : 'Shortcut chat • Belum ada pesan dikirim';
+                                : 'Belum ada pesan dikirim';
 
                             String readText;
                             Color readColor;
@@ -1165,22 +882,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  String _formatRemaining24h(Map<String, dynamic> st) {
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final rawTs = st['timestamp'];
-    final ts = rawTs is int ? rawTs : (rawTs is num ? rawTs.toInt() : nowMs);
-    final expiresAt = st['expiresAt'] is int
-        ? st['expiresAt'] as int
-        : (st['expiresAt'] is num ? (st['expiresAt'] as num).toInt() : ts + FirebaseChatService.statusTtlMs);
-    final diffMs = expiresAt - nowMs;
-    if (diffMs <= 0) return 'Kedaluwarsa';
-    final totalMinutes = (diffMs / 60000).ceil();
-    final hours = totalMinutes ~/ 60;
-    final mins = totalMinutes % 60;
-    if (hours > 0) return 'Sisa ${hours}j ${mins}m';
-    return 'Sisa ${mins}m';
-  }
-
   Widget _buildStatusTab() {
     final isDark = appThemeService.isDarkMode;
     return StreamBuilder<List<Map<String, dynamic>>>(
@@ -1191,10 +892,22 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.all(12),
           children: [
             _buildServerNoticeBanner(isDark),
+            Card(
+              child: ListTile(
+                leading: _buildAvatarWidget(name: _myName, photoBase64: _myPhotoBase64, radius: 22),
+                title: Text(_myName, style: const TextStyle(fontWeight: FontWeight.bold)),
+                subtitle: Text(_myStatus),
+                trailing: TextButton(
+                  onPressed: _showPostStatusDialog,
+                  child: const Text('Update'),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
             if (statuses.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(24),
-                child: Center(child: Text('Belum ada status aktif (status otomatis terhapus setelah 24 jam).')),
+                child: Center(child: Text('Belum ada pembaruan status terbaru.')),
               )
             else
               ...statuses.map((st) {
@@ -1202,53 +915,28 @@ class _HomeScreenState extends State<HomeScreen> {
                 final pin = (st['authorPin'] ?? '').toString();
                 final mood = (st['mood'] ?? 'Online').toString();
                 final content = (st['content'] ?? '').toString();
-                final remainingText = _formatRemaining24h(st);
-                final commentsList = (st['commentsList'] as List<dynamic>? ?? []);
-
                 return Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  child: Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    title: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(author, style: const TextStyle(fontWeight: FontWeight.bold)),
+                        Text(
+                          mood,
+                          style: const TextStyle(fontSize: 12, color: Color(0xFFF27624), fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                    subtitle: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                author,
-                                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            Text(
-                              mood,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: Color(0xFFF27624),
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(content, style: const TextStyle(fontSize: 14)),
-                        const SizedBox(height: 8),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              pin.isNotEmpty ? 'PIN: $pin  •  $remainingText' : remainingText,
-                              style: const TextStyle(fontSize: 11, color: Colors.grey),
-                            ),
-                            TextButton.icon(
-                              onPressed: () => _showStatusCommentsSheet(st),
-                              icon: const Icon(Icons.comment_outlined, size: 16),
-                              label: Text('Komentar (${commentsList.length})'),
-                            ),
-                          ],
-                        ),
+                        const SizedBox(height: 4),
+                        Text(content),
+                        if (pin.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text('PIN: $pin', style: const TextStyle(fontSize: 11)),
+                        ],
                       ],
                     ),
                   ),
@@ -1340,19 +1028,32 @@ class _HomeScreenState extends State<HomeScreen> {
                             ],
                           ),
                           subtitle: Text(isPending ? 'Menunggu konfirmasi  •  PIN: $pin' : 'PIN: $pin'),
-                          onTap: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => ChatScreen(
-                                  peerUid: peerUid,
-                                  peerName: name,
-                                  peerPin: pin,
-                                ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IconButton(
+                                icon: const Icon(Icons.chat_bubble_rounded),
+                                tooltip: 'Chat',
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => ChatScreen(
+                                        peerUid: peerUid,
+                                        peerName: name,
+                                        peerPin: pin,
+                                      ),
+                                    ),
+                                  );
+                                },
                               ),
-                            );
-                          },
-                          onLongPress: () => _confirmDeleteContact(peerUid, name),
+                              IconButton(
+                                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
+                                tooltip: 'Hapus Kontak',
+                                onPressed: () => _confirmDeleteContact(peerUid, name),
+                              ),
+                            ],
+                          ),
                         );
                       },
                     ),
@@ -1469,8 +1170,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
-    _statusExpiryTimer?.cancel();
-    _messageAlertSub?.cancel();
     _callSub?.cancel();
     super.dispose();
   }
@@ -1496,7 +1195,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 tooltip: 'Batal pilih',
                 onPressed: _isDeletingChats ? null : _clearChatSelection,
               ),
-              title: Text('${_selectedChatUids.length} shortcut dipilih'),
+              title: Text('${_selectedChatUids.length} chat dipilih'),
               actions: [
                 IconButton(
                   icon: _isDeletingChats
@@ -1506,7 +1205,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.delete_rounded, color: Colors.redAccent),
-                  tooltip: 'Hapus Shortcut Chat Terpilih',
+                  tooltip: 'Hapus Chat Terpilih',
                   onPressed: _isDeletingChats ? null : _deleteSelectedChats,
                 ),
               ],
