@@ -25,13 +25,14 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Cache Gradle packages and wrapper
+      - name: Cache Pub & Gradle packages and wrapper
         uses: actions/cache@v4
         with:
           path: |
+            ~/.pub-cache
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('android_app/android/**/*.gradle*', 'android_app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-${{ runner.os }}-${{ hashFiles('android_app/pubspec.lock', 'android_app/android/**/*.gradle*', 'android_app/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
@@ -50,6 +51,9 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-keystore.jks
+            ls -lh android/app/release-keystore.jks
+          else
+            echo "KEYSTORE_BASE64 tidak diset; build release akan memakai fallback signingConfigs.debug."
           fi
 
       - name: Install dependencies
@@ -60,13 +64,26 @@ jobs:
         working-directory: ./android_app
         run: dart run flutter_launcher_icons
 
-      - name: Build release APK
+      - name: Build release APK (with retry on transient network/Maven rate-limit)
         working-directory: ./android_app
         env:
+          KEYSTORE_PATH: release-keystore.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-        run: flutter build apk --release --no-pub
+        run: |
+          set -euo pipefail
+          MAX_RETRIES=3
+          COUNT=1
+          until flutter build apk --release --no-pub; do
+            if [ "$COUNT" -ge "$MAX_RETRIES" ]; then
+              echo "Gagal build APK setelah $MAX_RETRIES percobaan."
+              exit 1
+            fi
+            echo "Percobaan build ke-$COUNT gagal, mengulang dalam $((COUNT * 5)) detik..."
+            sleep $((COUNT * 5))
+            COUNT=$((COUNT + 1))
+          done
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

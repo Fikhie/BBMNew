@@ -5,6 +5,24 @@ plugins {
     id "com.google.gms.google-services"
 }
 
+def keystorePropertiesFile = rootProject.file("key.properties")
+def keystoreProperties = new Properties()
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
+
+def releaseStoreFilePath = System.getenv("KEYSTORE_PATH") ?: (keystoreProperties["storeFile"] ?: "release-keystore.jks")
+def releaseStoreFile = rootProject.file(releaseStoreFilePath).exists()
+        ? rootProject.file(releaseStoreFilePath)
+        : file(releaseStoreFilePath)
+def releaseStorePassword = System.getenv("STORE_PASSWORD") ?: (keystoreProperties["storePassword"] ?: "")
+def releaseKeyAlias = System.getenv("KEY_ALIAS") ?: (keystoreProperties["keyAlias"] ?: "")
+def releaseKeyPassword = System.getenv("KEY_PASSWORD") ?: (keystoreProperties["keyPassword"] ?: "")
+def hasReleaseSigning = releaseStoreFile.exists() &&
+        !releaseStorePassword.toString().isEmpty() &&
+        !releaseKeyAlias.toString().isEmpty() &&
+        !releaseKeyPassword.toString().isEmpty()
+
 android {
     namespace = "com.tau.classic"
     compileSdk = 36
@@ -28,9 +46,20 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile releaseStoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.debug
+            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
     }
 }
