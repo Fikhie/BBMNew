@@ -488,6 +488,9 @@ class FirebaseChatService {
     bool isPing = false,
     String? audioBase64,
     int? audioDurationSec,
+    String? mediaType,
+    String? mediaBase64,
+    String? mediaName,
   }) async {
     if (currentUid.isEmpty) {
       throw Exception('Sesi login tidak aktif. Silakan login ulang.');
@@ -499,6 +502,11 @@ class FirebaseChatService {
     final chatId = buildChatId(currentUid, peerUid.trim());
     final msgRef = _chatsRef.child(chatId).child('messages').push();
     final isVoice = audioBase64 != null && audioBase64.isNotEmpty;
+    final resolvedType = isVoice
+        ? 'voice'
+        : (isPing
+            ? 'ping'
+            : ((mediaType != null && mediaType.trim().isNotEmpty) ? mediaType.trim() : 'text'));
     final bodyText = isPing
         ? 'PING!!!'
         : (isVoice ? 'Pesan suara (${audioDurationSec ?? 1}s)' : text.trim());
@@ -506,10 +514,12 @@ class FirebaseChatService {
     await msgRef.set({
       'senderUid': currentUid,
       'receiverUid': peerUid,
-      'type': isVoice ? 'voice' : (isPing ? 'ping' : 'text'),
+      'type': resolvedType,
       'text': bodyText,
       'audioBase64': audioBase64 ?? '',
       'audioDurationSec': audioDurationSec ?? 0,
+      'mediaBase64': mediaBase64 ?? '',
+      'mediaName': mediaName ?? '',
       'isPing': isPing,
       'status': 'D',
       'timestamp': ServerValue.timestamp,
@@ -540,6 +550,27 @@ class FirebaseChatService {
       });
       return list;
     });
+  }
+
+  Future<void> deleteMessages(String peerUid, Iterable<String> messageIds) async {
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif. Silakan login ulang.');
+    }
+    if (peerUid.trim().isEmpty) {
+      throw Exception('UID tujuan chat kosong.');
+    }
+    final cleanIds = messageIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    if (cleanIds.isEmpty) return;
+
+    final chatId = buildChatId(currentUid, peerUid.trim());
+    final updates = <String, dynamic>{};
+    for (final msgId in cleanIds) {
+      updates['chats/$chatId/messages/$msgId'] = null;
+    }
+    await _db.ref().update(updates);
   }
 
   Future<void> markMessageRead(String peerUid, String messageId) async {
@@ -647,14 +678,21 @@ class FirebaseChatService {
     required String senderName,
     required String text,
     bool isPing = false,
+    String? mediaType,
+    String? mediaBase64,
   }) async {
     if (currentUid.isEmpty) return;
     final body = isPing ? 'PING!!!' : text.trim();
+    final resolvedType = isPing
+        ? 'ping'
+        : ((mediaType != null && mediaType.trim().isNotEmpty) ? mediaType.trim() : 'text');
     final msgRef = _groupMessagesRef.child(groupId).push();
     await msgRef.set({
       'senderUid': currentUid,
       'senderName': senderName,
+      'type': resolvedType,
       'text': body,
+      'mediaBase64': mediaBase64 ?? '',
       'isPing': isPing,
       'status': 'D',
       'timestamp': ServerValue.timestamp,
@@ -709,7 +747,7 @@ class FirebaseChatService {
       if (!event.snapshot.exists || event.snapshot.value == null) return [];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
       final list = raw.entries.map((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
+        final item = Map<dynamic, dynamic>.from(e.value as Map);
         item['id'] = e.key.toString();
         return item;
       }).toList();
