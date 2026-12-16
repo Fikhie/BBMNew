@@ -8,17 +8,26 @@ import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
 import 'emoji_picker_bar.dart';
+import 'group_info_screen.dart';
 
 class GroupChatScreen extends StatefulWidget {
   final String groupId;
   final String groupName;
   final String myName;
+  final String myPin;
+  final String? initialPhotoBase64;
+  final List<Map<String, dynamic>> initialMembers;
+  final List<String> initialAdminPins;
 
   const GroupChatScreen({
     super.key,
     required this.groupId,
     required this.groupName,
     required this.myName,
+    this.myPin = '',
+    this.initialPhotoBase64,
+    this.initialMembers = const [],
+    this.initialAdminPins = const [],
   });
 
   @override
@@ -36,6 +45,63 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   bool _showEmoji = false;
   bool _showMoreMenu = false;
   int _lastMsgCount = 0;
+
+  late String _currentGroupName;
+  String? _currentPhotoBase64;
+  late List<Map<String, dynamic>> _currentMembers;
+  late List<String> _currentAdminPins;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentGroupName = widget.groupName;
+    _currentPhotoBase64 = widget.initialPhotoBase64;
+    _currentMembers = widget.initialMembers.map((m) => Map<String, dynamic>.from(m)).toList();
+    _currentAdminPins = List<String>.from(widget.initialAdminPins);
+  }
+
+  Future<void> _openGroupInfo() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GroupInfoScreen(
+          groupId: widget.groupId,
+          initialGroupName: _currentGroupName,
+          initialPhotoBase64: _currentPhotoBase64,
+          initialMembers: _currentMembers,
+          initialAdminPins: _currentAdminPins,
+          currentUserPin: widget.myPin,
+          currentUserName: widget.myName,
+        ),
+      ),
+    );
+
+    if (result != null && mounted) {
+      if (result['deleted'] == true) {
+        Navigator.pop(context, true);
+        return;
+      }
+      setState(() {
+        if (result['groupName'] != null && result['groupName'].toString().trim().isNotEmpty) {
+          _currentGroupName = result['groupName'].toString().trim();
+        }
+        if (result['photoBase64'] != null) {
+          _currentPhotoBase64 = result['photoBase64']?.toString();
+        }
+        if (result['members'] is List) {
+          _currentMembers = (result['members'] as List)
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+        if (result['adminPins'] is List) {
+          _currentAdminPins = (result['adminPins'] as List)
+              .map((e) => e.toString())
+              .toList();
+        }
+      });
+    }
+  }
 
   void _scrollToBottom({bool jump = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -333,7 +399,32 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     final actionRowBg = isDark ? const Color(0xFF141920) : const Color(0xFFF3F6F9);
 
     return Scaffold(
-      appBar: AppBar(title: Text('Grup — ${widget.groupName}')),
+      appBar: AppBar(
+        title: GestureDetector(
+          onTap: _openGroupInfo,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  'Grup — $_currentGroupName',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Icon(Icons.arrow_drop_down_rounded, size: 22),
+            ],
+          ),
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.info_outline_rounded),
+            tooltip: 'Info & Pengaturan Group',
+            onPressed: _openGroupInfo,
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Expanded(

@@ -624,16 +624,25 @@ class FirebaseChatService {
     List<String> memberUids = const [],
   }) async {
     if (currentUid.isEmpty) return;
+    final me = await _getCurrentUserProfile();
+    final myPin = _normalizePin((me?['pin'] ?? '').toString());
     final groupRef = _groupsRef.push();
     final membersMap = <String, bool>{currentUid: true};
     for (final uid in memberUids) {
-      if (uid.isNotEmpty) membersMap[uid] = true;
+      if (uid.trim().isNotEmpty) membersMap[uid.trim()] = true;
+    }
+    final adminPinsMap = <String, bool>{};
+    if (myPin.isNotEmpty) {
+      adminPinsMap[myPin] = true;
     }
     await groupRef.set({
       'name': name.trim(),
       'description': description.trim().isEmpty ? 'Grup diskusi tau' : description.trim(),
       'ownerUid': currentUid,
+      'admins': {currentUid: true},
+      'adminPins': adminPinsMap,
       'members': membersMap,
+      'photoBase64': '',
       'lastMessage': 'Grup dibuat',
       'updatedAt': ServerValue.timestamp,
     });
@@ -675,6 +684,104 @@ class FirebaseChatService {
         list.add(item);
       }
       return list;
+    });
+  }
+
+  Future<void> updateGroupName(String groupId, String newName) async {
+    final cleanId = groupId.trim();
+    final cleanName = newName.trim();
+    if (cleanId.isEmpty || cleanName.isEmpty) return;
+    await _groupsRef.child(cleanId).update({
+      'name': cleanName,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> updateGroupPhoto(String groupId, String photoBase64) async {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return;
+    await _groupsRef.child(cleanId).update({
+      'photoBase64': photoBase64,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> addGroupMember(String groupId, String pinOrUid) async {
+    final cleanId = groupId.trim();
+    final rawVal = pinOrUid.trim();
+    if (cleanId.isEmpty || rawVal.isEmpty) return;
+
+    final cleanPin = _normalizePin(rawVal);
+    final user = await findUserByPin(cleanPin);
+    final targetUid = (user?['uid'] ?? rawVal).toString().trim();
+    if (targetUid.isEmpty) return;
+
+    final updates = <String, dynamic>{
+      'groups/$cleanId/members/$targetUid': true,
+      'groups/$cleanId/updatedAt': ServerValue.timestamp,
+    };
+    if (cleanPin.isNotEmpty) {
+      updates['groups/$cleanId/memberPins/$cleanPin'] = targetUid;
+    }
+    await _db.ref().update(updates);
+  }
+
+  Future<void> removeGroupMember(String groupId, String pinOrUid) async {
+    final cleanId = groupId.trim();
+    final rawVal = pinOrUid.trim();
+    if (cleanId.isEmpty || rawVal.isEmpty) return;
+
+    final cleanPin = _normalizePin(rawVal);
+    final user = await findUserByPin(cleanPin);
+    final targetUid = (user?['uid'] ?? '').toString().trim();
+
+    final updates = <String, dynamic>{
+      'groups/$cleanId/updatedAt': ServerValue.timestamp,
+    };
+    if (targetUid.isNotEmpty) {
+      updates['groups/$cleanId/members/$targetUid'] = null;
+      updates['groups/$cleanId/admins/$targetUid'] = null;
+    } else {
+      updates['groups/$cleanId/members/$rawVal'] = null;
+      updates['groups/$cleanId/admins/$rawVal'] = null;
+    }
+    if (cleanPin.isNotEmpty) {
+      updates['groups/$cleanId/memberPins/$cleanPin'] = null;
+      updates['groups/$cleanId/adminPins/$cleanPin'] = null;
+    }
+    await _db.ref().update(updates);
+  }
+
+  Future<void> promoteGroupAdmin(String groupId, String pinOrUid) async {
+    final cleanId = groupId.trim();
+    final rawVal = pinOrUid.trim();
+    if (cleanId.isEmpty || rawVal.isEmpty) return;
+
+    final cleanPin = _normalizePin(rawVal);
+    final user = await findUserByPin(cleanPin);
+    final targetUid = (user?['uid'] ?? '').toString().trim();
+
+    final updates = <String, dynamic>{
+      'groups/$cleanId/updatedAt': ServerValue.timestamp,
+    };
+    if (targetUid.isNotEmpty) {
+      updates['groups/$cleanId/members/$targetUid'] = true;
+      updates['groups/$cleanId/admins/$targetUid'] = true;
+    } else if (rawVal.isNotEmpty) {
+      updates['groups/$cleanId/admins/$rawVal'] = true;
+    }
+    if (cleanPin.isNotEmpty) {
+      updates['groups/$cleanId/adminPins/$cleanPin'] = true;
+    }
+    await _db.ref().update(updates);
+  }
+
+  Future<void> deleteGroup(String groupId) async {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return;
+    await _db.ref().update({
+      'groups/$cleanId': null,
+      'group_messages/$cleanId': null,
     });
   }
 
@@ -741,11 +848,78 @@ class FirebaseChatService {
       'authorName': authorName,
       'authorPin': authorPin,
       'content': content.trim(),
+      'text': content.trim(),
       'mood': mood,
+      'mediaType': 'none',
+      'mediaBase64': '',
+      'mediaName': '',
       'timestamp': ServerValue.timestamp,
     });
     await _usersRef.child(currentUid).update({
       'statusMessage': content.trim(),
+    });
+  }
+
+  Future<void> createStatus(Map<String, dynamic> statusData) async {
+    if (currentUid.isEmpty) return;
+    final text = (statusData['text'] ?? statusData['content'] ?? '').toString().trim();
+    final authorName = (statusData['authorName'] ?? _auth.currentUser?.displayName ?? 'Pengguna tau').toString();
+    final authorPin = _normalizePin((statusData['authorPin'] ?? '').toString());
+    final mediaType = (statusData['mediaType'] ?? 'none').toString();
+    final mediaBase64 = (statusData['mediaBase64'] ?? '').toString();
+    final mediaName = (statusData['mediaName'] ?? '').toString();
+    final authorPhotoBase64 = (statusData['authorPhotoBase64'] ?? '').toString();
+
+    final rawId = (statusData['id'] ?? '').toString().trim();
+    final stRef = rawId.isNotEmpty ? _statusesRef.child(rawId) : _statusesRef.push();
+
+    await stRef.set({
+      'uid': currentUid,
+      'authorUid': currentUid,
+      'authorName': authorName,
+      'authorPin': authorPin,
+      'authorPhotoBase64': authorPhotoBase64,
+      'text': text,
+      'content': text,
+      'mediaType': mediaType,
+      'mediaBase64': mediaBase64,
+      'mediaName': mediaName,
+      'mood': (statusData['mood'] ?? 'Online').toString(),
+      'timestamp': ServerValue.timestamp,
+    });
+
+    if (text.isNotEmpty) {
+      await _usersRef.child(currentUid).update({
+        'statusMessage': text,
+      });
+    }
+  }
+
+  Future<void> toggleStatusLike(String statusId, String pinOrUid) async {
+    final cleanId = statusId.trim();
+    final cleanKey = _normalizePin(pinOrUid).isNotEmpty ? _normalizePin(pinOrUid) : pinOrUid.trim();
+    if (cleanId.isEmpty || cleanKey.isEmpty) return;
+
+    final likeRef = _statusesRef.child(cleanId).child('likes').child(cleanKey);
+    final snap = await likeRef.get();
+    if (snap.exists && snap.value == true) {
+      await likeRef.remove();
+    } else {
+      await likeRef.set(true);
+    }
+  }
+
+  Future<void> addStatusComment(String statusId, Map<String, dynamic> commentData) async {
+    final cleanId = statusId.trim();
+    if (cleanId.isEmpty) return;
+    final commentRef = _statusesRef.child(cleanId).child('comments').push();
+    await commentRef.set({
+      'uid': currentUid,
+      'authorName': (commentData['authorName'] ?? 'Pengguna tau').toString(),
+      'authorPin': _normalizePin((commentData['authorPin'] ?? '').toString()),
+      'text': (commentData['text'] ?? '').toString().trim(),
+      'timeLabel': (commentData['timeLabel'] ?? '').toString(),
+      'timestamp': ServerValue.timestamp,
     });
   }
 
@@ -758,6 +932,50 @@ class FirebaseChatService {
         if (e.value is! Map) continue;
         final item = Map<String, dynamic>.from(e.value as Map);
         item['id'] = e.key.toString();
+
+        final likesRaw = item['likes'];
+        final likesList = <String>[];
+        if (likesRaw is Map) {
+          for (final lEntry in likesRaw.entries) {
+            if (lEntry.value == true) {
+              likesList.add(lEntry.key.toString());
+            }
+          }
+        } else if (likesRaw is List) {
+          for (final lVal in likesRaw) {
+            if (lVal != null && lVal.toString().trim().isNotEmpty) {
+              likesList.add(lVal.toString().trim());
+            }
+          }
+        }
+        item['likes'] = likesList;
+
+        final commentsRaw = item['comments'];
+        final commentsList = <Map<String, dynamic>>[];
+        if (commentsRaw is Map) {
+          for (final cEntry in commentsRaw.entries) {
+            if (cEntry.value is Map) {
+              final cMap = Map<String, dynamic>.from(cEntry.value as Map);
+              cMap['id'] = cEntry.key.toString();
+              commentsList.add(cMap);
+            }
+          }
+        } else if (commentsRaw is List) {
+          for (final cVal in commentsRaw) {
+            if (cVal is Map) {
+              commentsList.add(Map<String, dynamic>.from(cVal));
+            }
+          }
+        }
+        item['comments'] = commentsList;
+
+        if ((item['text'] ?? '').toString().trim().isEmpty && (item['content'] ?? '').toString().trim().isNotEmpty) {
+          item['text'] = item['content'].toString();
+        }
+        if ((item['createdAtMs'] == null) && item['timestamp'] != null) {
+          item['createdAtMs'] = item['timestamp'];
+        }
+
         list.add(item);
       }
       list.sort((a, b) {
