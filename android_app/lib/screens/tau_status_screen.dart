@@ -32,7 +32,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
   final TextEditingController _statusTextController = TextEditingController();
 
   String? _draftMediaBase64;
-  String _draftMediaType = 'none'; // 'none' | 'image' | 'video'
+  String _draftMediaType = 'none';
   String? _draftMediaName;
   bool _isPosting = false;
 
@@ -427,7 +427,6 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 1 kolom saja untuk menulis status
             TextField(
               controller: _statusTextController,
               maxLines: 3,
@@ -490,7 +489,6 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
               ),
             ],
             const SizedBox(height: 10),
-            // Di bawah kolom status: lampiran foto/video + tombol kirim
             Row(
               children: [
                 OutlinedButton.icon(
@@ -547,7 +545,6 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Foto profil sebelah kiri + nama baru dan jam status di sebelah kanan
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -607,8 +604,6 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
                 ),
               ],
             ),
-
-            // Lampiran foto atau video
             if (mediaType == 'image' && mediaBytes != null) ...[
               const SizedBox(height: 10),
               ClipRRect(
@@ -646,10 +641,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
                 ),
               ),
             ],
-
             const Divider(height: 20),
-
-            // Tombol Suka dan Komen di bawah status
             Row(
               children: [
                 Expanded(

@@ -136,7 +136,6 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
 
     setState(() => _isBusy = true);
     try {
-      // Sesuaikan bila metode update nama grup di FirebaseChatService bernama berbeda
       await (_chatService as dynamic).updateGroupName(widget.groupId, newName);
     } catch (_) {}
 

@@ -1,17 +1,15 @@
 // Contoh pemasangan pada header chat group saat nama group diklik:
-// Ganti bagian judul chat group di AppBar / header Anda menjadi seperti ini:
-
 GestureDetector(
   onTap: () async {
     final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
         builder: (_) => GroupInfoScreen(
-          groupId: groupId, // ganti sesuai variabel id group Anda
-          initialGroupName: groupName, // ganti sesuai variabel nama group Anda
-          initialPhotoBase64: groupPhotoBase64, // opsional
-          initialMembers: groupMembers, // List<Map<String, dynamic>> anggota group
-          initialAdminPins: groupAdminPins, // List<String> PIN admin group
+          groupId: groupId,
+          initialGroupName: groupName,
+          initialPhotoBase64: groupPhotoBase64,
+          initialMembers: groupMembers,
+          initialAdminPins: groupAdminPins,
           currentUserPin: currentUserPin,
           currentUserName: currentUserName,
         ),

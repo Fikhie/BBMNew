@@ -129,8 +129,6 @@ class _TauContactListScreenState extends State<TauContactListScreen> {
                     final name = _contactName(contact);
                     final photoBytes = _decodeBytes(_contactPhotoBase64(contact));
 
-                    // Daftar kontak bersih: tanpa tombol chat/delete langsung di baris daftar.
-                    // Menekan kotak/baris kontak membuka profil kontak.
                     return InkWell(
                       onTap: () => _openContactProfile(contact),
                       child: Padding(
@@ -341,7 +339,6 @@ class ContactProfileDetailScreen extends StatelessWidget {
       appBar: AppBar(
         title: const Text('Profil Kontak'),
         actions: [
-          // Menu titik 3 di dalam profil kontak: Chat, Hapus, Telp, Tampilkan PIN atau Barcode
           PopupMenuButton<String>(
             tooltip: 'Opsi Kontak',
             icon: const Icon(Icons.more_vert_rounded),
