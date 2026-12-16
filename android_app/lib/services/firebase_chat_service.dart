@@ -779,6 +779,27 @@ class FirebaseChatService {
   Future<void> deleteGroup(String groupId) async {
     final cleanId = groupId.trim();
     if (cleanId.isEmpty) return;
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+
+    final snap = await _groupsRef.child(cleanId).get();
+    if (snap.exists && snap.value is Map) {
+      final groupMap = Map<dynamic, dynamic>.from(snap.value as Map);
+      final me = await _getCurrentUserProfile();
+      final myPin = _normalizePin((me?['pin'] ?? '').toString());
+      final isAdminByUid = isGroupAdminMap(groupMap, currentUid);
+      final adminPinsMap = groupMap['adminPins'];
+      final isAdminByPin = myPin.isNotEmpty &&
+          adminPinsMap is Map &&
+          (adminPinsMap[myPin] == true ||
+              adminPinsMap.keys.any((k) => _normalizePin(k.toString()) == myPin && adminPinsMap[k] == true));
+
+      if (!isAdminByUid && !isAdminByPin) {
+        throw Exception('Hanya admin group yang dapat menghapus group.');
+      }
+    }
+
     await _db.ref().update({
       'groups/$cleanId': null,
       'group_messages/$cleanId': null,
@@ -921,6 +942,29 @@ class FirebaseChatService {
       'timeLabel': (commentData['timeLabel'] ?? '').toString(),
       'timestamp': ServerValue.timestamp,
     });
+  }
+
+  Future<void> deleteStatus(String statusId) async {
+    final cleanId = statusId.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('ID status tidak valid.');
+    }
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+
+    final snap = await _statusesRef.child(cleanId).get();
+    if (!snap.exists || snap.value == null) return;
+
+    if (snap.value is Map) {
+      final map = Map<dynamic, dynamic>.from(snap.value as Map);
+      final ownerUid = (map['uid'] ?? map['authorUid'] ?? '').toString().trim();
+      if (ownerUid.isNotEmpty && ownerUid != currentUid) {
+        throw Exception('Anda hanya dapat menghapus status milik sendiri.');
+      }
+    }
+
+    await _statusesRef.child(cleanId).remove();
   }
 
   Stream<List<Map<String, dynamic>>> streamStatuses() {

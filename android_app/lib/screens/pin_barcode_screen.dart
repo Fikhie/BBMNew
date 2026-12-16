@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import '../services/firebase_chat_service.dart';
 
 class PinBarcodeScreen extends StatefulWidget {
@@ -185,12 +186,50 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       text = upper.substring('TAU:'.length).trim();
     }
 
-    final match = RegExp(r'TAU[A-Z0-9]{4,12}', caseSensitive: false).firstMatch(text.toUpperCase());
+    final match = RegExp(r'[A-Z0-9]{5,12}', caseSensitive: false).firstMatch(text.toUpperCase());
     if (match != null) {
       return match.group(0)!.toUpperCase();
     }
 
     return text.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  }
+
+  Future<void> _submitPinAddition(String rawPin) async {
+    final cleanPin = _extractPin(rawPin);
+    if (cleanPin.isEmpty) return;
+
+    setState(() => _isSubmitting = true);
+    try {
+      await _stopScannerSafely();
+      final statusRes = await _chatService.addContactByPin(cleanPin);
+      if (!mounted) return;
+      final msg = statusRes == 'accepted'
+          ? 'Kontak PIN $cleanPin sudah berteman.'
+          : 'Permintaan PIN $cleanPin dikirim — menunggu konfirmasi.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(msg)),
+      );
+      Navigator.pop(context, {
+        'pin': cleanPin,
+        'status': statusRes,
+        'added': true,
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Gagal memproses PIN ($cleanPin): $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+      if (_permissionGranted) {
+        await _restartScannerFresh(delay: const Duration(milliseconds: 250));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+      }
+    }
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
@@ -218,31 +257,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
 
     _lastScannedPin = pin;
     _lastScanTime = now;
-
-    setState(() => _isSubmitting = true);
-    try {
-      final statusRes = await _chatService.addContactByPin(pin);
-      if (!mounted) return;
-      final msg = statusRes == 'accepted'
-          ? 'Kontak PIN $pin sudah berteman.'
-          : 'Permintaan PIN $pin dikirim — menunggu konfirmasi.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
-      );
-      Navigator.pop(context, pin);
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Gagal memproses PIN ($pin): $e'),
-          backgroundColor: Colors.redAccent,
-        ),
-      );
-    } finally {
-      if (mounted) {
-        setState(() => _isSubmitting = false);
-      }
-    }
+    await _submitPinAddition(pin);
   }
 
   Future<void> _showManualPinDialog() async {
@@ -250,14 +265,14 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     final pinResult = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Input PIN Manual'),
+        title: const Text('Tambah Kontak via PIN Manual'),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           textCapitalization: TextCapitalization.characters,
           maxLength: 12,
           decoration: const InputDecoration(
-            hintText: 'Contoh: TAU987654',
+            hintText: 'Masukkan PIN kontak',
             border: OutlineInputBorder(),
           ),
         ),
@@ -275,28 +290,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     );
 
     if (pinResult == null || pinResult.isEmpty || !mounted) return;
-    final cleanPin = _extractPin(pinResult);
-    if (cleanPin.isEmpty) return;
-
-    setState(() => _isSubmitting = true);
-    try {
-      final statusRes = await _chatService.addContactByPin(cleanPin);
-      if (!mounted) return;
-      final msg = statusRes == 'accepted'
-          ? 'Kontak PIN $cleanPin sudah berteman.'
-          : 'Permintaan PIN $cleanPin dikirim — menunggu konfirmasi.';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(msg)),
-      );
-      Navigator.pop(context, cleanPin);
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menambah kontak: $e'), backgroundColor: Colors.redAccent),
-      );
-    } finally {
-      if (mounted) setState(() => _isSubmitting = false);
-    }
+    await _submitPinAddition(pinResult);
   }
 
   @override
@@ -414,7 +408,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
 
   @override
   Widget build(BuildContext context) {
-    final cleanPin = widget.pin.trim().isEmpty ? 'TAU000001' : widget.pin.trim();
+    final cleanPin = widget.pin.trim().isEmpty ? 'TAU000001' : widget.pin.trim().toUpperCase();
 
     return Scaffold(
       appBar: AppBar(
@@ -465,13 +459,19 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                   Container(
                     color: Colors.white,
                     padding: const EdgeInsets.all(10),
-                    child: Text(
-                      'TAU_PIN:$cleanPin',
-                      style: const TextStyle(
-                        color: Colors.black87,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 1.2,
-                      ),
+                    child: QrImageView(
+                      data: 'TAU_PIN:$cleanPin',
+                      size: 168,
+                      backgroundColor: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'TAU_PIN:$cleanPin',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 1.0,
                     ),
                   ),
                 ],

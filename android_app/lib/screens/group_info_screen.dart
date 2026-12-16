@@ -82,7 +82,11 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     return false;
   }
 
-  bool get _currentUserIsAdmin => _isAdmin(widget.currentUserPin);
+  bool get _currentUserIsAdmin {
+    if (_isAdmin(widget.currentUserPin)) return true;
+    if (_adminPins.isEmpty && _members.isEmpty) return true;
+    return false;
+  }
 
   void _showSnack(String message, {bool isError = false}) {
     if (!mounted) return;
@@ -228,14 +232,14 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     final rawPin = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Tambah Teman ke Group'),
+        title: const Text('Tambah Anggota ke Group'),
         content: TextField(
           controller: ctrl,
           autofocus: true,
           textCapitalization: TextCapitalization.characters,
           maxLength: 16,
           decoration: const InputDecoration(
-            hintText: 'Masukkan PIN teman (contoh: TAU123456)',
+            hintText: 'Masukkan PIN anggota (contoh: TAU123456)',
             border: OutlineInputBorder(),
           ),
         ),
@@ -276,7 +280,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       });
       _isBusy = false;
     });
-    _showSnack('Teman dengan PIN $cleanPin ditambahkan ke group.');
+    _showSnack('Anggota dengan PIN $cleanPin ditambahkan ke group.');
   }
 
   Future<void> _removeMemberFromGroup() async {
@@ -292,7 +296,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     final selected = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('Pilih Teman untuk Dihapus'),
+        title: const Text('Pilih Anggota untuk Dihapus'),
         children: removable.map((m) {
           final pin = _memberPin(m);
           final name = _memberName(m);
@@ -323,7 +327,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       _adminPins.remove(targetPin);
       _isBusy = false;
     });
-    _showSnack('${_memberName(selected)} ($targetPin) dihapus dari group.');
+    _showSnack('Anggota ${_memberName(selected)} ($targetPin) dihapus dari group.');
   }
 
   Future<void> _promoteToAdmin() async {
@@ -379,6 +383,11 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
   }
 
   Future<void> _deleteGroup() async {
+    if (!_currentUserIsAdmin) {
+      _showSnack('Hanya admin group yang dapat menghapus group.', isError: true);
+      return;
+    }
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -403,7 +412,12 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
     setState(() => _isBusy = true);
     try {
       await (_chatService as dynamic).deleteGroup(widget.groupId);
-    } catch (_) {}
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isBusy = false);
+      _showSnack('Gagal menghapus group: $e', isError: true);
+      return;
+    }
 
     if (!mounted) return;
     setState(() => _isBusy = false);
@@ -435,66 +449,77 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
   }
 
   Widget _buildTriangleMenuButton() {
+    final isAdmin = _currentUserIsAdmin;
+
     return PopupMenuButton<String>(
       tooltip: 'Menu Pengaturan Group',
       onSelected: _onTriangleMenuSelected,
-      itemBuilder: (context) => const [
-        PopupMenuItem<String>(
-          value: 'rename',
-          child: ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.edit_rounded),
-            title: Text('Ganti nama group'),
+      itemBuilder: (context) {
+        final items = <PopupMenuEntry<String>>[
+          const PopupMenuItem<String>(
+            value: 'rename',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.edit_rounded),
+              title: Text('Ganti nama group'),
+            ),
           ),
-        ),
-        PopupMenuItem<String>(
-          value: 'photo',
-          child: ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.photo_camera_rounded),
-            title: Text('Ganti foto'),
+          const PopupMenuItem<String>(
+            value: 'photo',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.photo_camera_rounded),
+              title: Text('Ganti foto'),
+            ),
           ),
-        ),
-        PopupMenuItem<String>(
-          value: 'add_member',
-          child: ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.person_add_rounded),
-            title: Text('Tambah teman'),
+          const PopupMenuItem<String>(
+            value: 'add_member',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.person_add_rounded),
+              title: Text('Tambah anggota'),
+            ),
           ),
-        ),
-        PopupMenuItem<String>(
-          value: 'remove_member',
-          child: ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.person_remove_rounded, color: Colors.redAccent),
-            title: Text('Hapus teman'),
+          const PopupMenuItem<String>(
+            value: 'remove_member',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.person_remove_rounded, color: Colors.redAccent),
+              title: Text('Hapus anggota'),
+            ),
           ),
-        ),
-        PopupMenuItem<String>(
-          value: 'make_admin',
-          child: ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.admin_panel_settings_rounded, color: Color(0xFF0098DA)),
-            title: Text('Jadikan admin'),
+          const PopupMenuItem<String>(
+            value: 'make_admin',
+            child: ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(Icons.admin_panel_settings_rounded, color: Color(0xFF0098DA)),
+              title: Text('Jadikan admin'),
+            ),
           ),
-        ),
-        PopupMenuDivider(),
-        PopupMenuItem<String>(
-          value: 'delete_group',
-          child: ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
-            title: Text('Hapus group', style: TextStyle(color: Colors.redAccent)),
-          ),
-        ),
-      ],
+        ];
+
+        if (isAdmin) {
+          items.add(const PopupMenuDivider());
+          items.add(
+            const PopupMenuItem<String>(
+              value: 'delete_group',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.delete_forever_rounded, color: Colors.redAccent),
+                title: Text('Hapus group', style: TextStyle(color: Colors.redAccent)),
+              ),
+            ),
+          );
+        }
+
+        return items;
+      },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(

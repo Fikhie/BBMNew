@@ -10,11 +10,14 @@ import '../main.dart';
 import '../services/auth_service.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
+import '../services/tau_notification_and_timeline_2.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
 import 'contact_request_confirm_helper.dart';
 import 'group_chat_screen.dart';
 import 'pin_barcode_screen.dart';
+import 'tau_contact_list_screen.dart';
+import 'tau_status_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -35,6 +38,13 @@ class _HomeScreenState extends State<HomeScreen> {
   String _myStatus = 'Aktif di tau';
   String _myPhotoBase64 = '';
   StreamSubscription<DatabaseEvent>? _callSub;
+  StreamSubscription<List<Map<String, dynamic>>>? _reqNotifySub;
+  StreamSubscription<String>? _notifTapSub;
+  final Map<String, StreamSubscription<DatabaseEvent>> _peerChatSubs = {};
+  final Map<String, Set<String>> _seenChatMsgIdsByPeer = {};
+  final Set<String> _seededChatPeers = {};
+  final Set<String> _seenIncomingRequestUids = {};
+  bool _reqSeeded = false;
   String? _lastPromptedCallId;
 
   // Mode pilih banyak chat di menu Chat (aktif setelah tekan lama)
@@ -48,6 +58,121 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _loadProfile();
     _listenIncomingCalls();
+    _initNotificationListeners();
+  }
+
+  void _initNotificationListeners() {
+    unawaited(TauNotificationService.instance.init());
+
+    _notifTapSub = tauNotificationTapCtrl.stream.listen((payload) {
+      if (!mounted) return;
+      if (payload.startsWith('request|')) {
+        setState(() => _selectedIndex = 3);
+      } else {
+        setState(() => _selectedIndex = 0);
+      }
+    });
+
+    _reqNotifySub = _chatService.streamIncomingContactRequests().listen((requests) {
+      if (!mounted) return;
+      final currentUids = requests
+          .map((r) => (r['requesterUid'] ?? '').toString().trim())
+          .where((u) => u.isNotEmpty)
+          .toSet();
+
+      if (!_reqSeeded) {
+        _seenIncomingRequestUids.addAll(currentUids);
+        _reqSeeded = true;
+        return;
+      }
+
+      for (final req in requests) {
+        final reqUid = (req['requesterUid'] ?? '').toString().trim();
+        if (reqUid.isEmpty || _seenIncomingRequestUids.contains(reqUid)) continue;
+        _seenIncomingRequestUids.add(reqUid);
+
+        final reqName = (req['requesterName'] ?? 'Pengguna tau').toString();
+        final reqPin = (req['requesterPin'] ?? '').toString();
+        final uniqueKey = 'req:$reqUid';
+        if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
+
+        unawaited(_soundService.playChatNotification(isPing: false));
+        unawaited(
+          TauNotificationService.instance.showMessageNotification(
+            senderName: 'Permintaan PIN • $reqName',
+            messageText: reqPin.isNotEmpty
+                ? '$reqName (PIN: $reqPin) ingin menambahkan Anda.'
+                : '$reqName ingin menambahkan Anda lewat PIN.',
+            senderPin: reqPin,
+          ),
+        );
+      }
+    });
+
+    final myUid = FirebaseAuth.instance.currentUser?.uid;
+    if (myUid != null && myUid.isNotEmpty) {
+      unawaited(_attachBackgroundChatListeners(myUid));
+    }
+  }
+
+  Future<void> _attachBackgroundChatListeners(String myUid) async {
+    try {
+      final contactsSnap = await FirebaseDatabase.instance.ref('contacts/$myUid').get();
+      if (!mounted || !contactsSnap.exists || contactsSnap.value is! Map) return;
+      final raw = Map<dynamic, dynamic>.from(contactsSnap.value as Map);
+      for (final entry in raw.entries) {
+        final peerUid = entry.key.toString().trim();
+        if (peerUid.isEmpty || peerUid == myUid || _peerChatSubs.containsKey(peerUid)) continue;
+
+        final peerMap = entry.value is Map ? Map<dynamic, dynamic>.from(entry.value as Map) : <dynamic, dynamic>{};
+        final peerName = (peerMap['name'] ?? 'Kontak tau').toString();
+        final peerPin = (peerMap['pin'] ?? '').toString();
+        final chatId = _chatService.buildChatId(myUid, peerUid);
+
+        final sub = FirebaseDatabase.instance
+            .ref('chats/$chatId/messages')
+            .onValue
+            .listen((event) {
+          if (!mounted || !event.snapshot.exists || event.snapshot.value is! Map) return;
+          final msgMap = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final ids = msgMap.keys.map((k) => k.toString()).where((k) => k.isNotEmpty).toSet();
+
+          if (!_seededChatPeers.contains(peerUid)) {
+            _seenChatMsgIdsByPeer[peerUid] = ids;
+            _seededChatPeers.add(peerUid);
+            return;
+          }
+
+          final seenSet = _seenChatMsgIdsByPeer.putIfAbsent(peerUid, () => <String>{});
+          for (final mEntry in msgMap.entries) {
+            final msgId = mEntry.key.toString();
+            if (msgId.isEmpty || seenSet.contains(msgId) || mEntry.value is! Map) continue;
+            seenSet.add(msgId);
+
+            final mData = Map<dynamic, dynamic>.from(mEntry.value as Map);
+            final senderUid = (mData['senderUid'] ?? '').toString();
+            if (senderUid.isEmpty || senderUid == myUid) continue;
+
+            final uniqueKey = '$peerUid:$msgId';
+            if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
+
+            final isPing = mData['isPing'] == true;
+            final text = (mData['text'] ?? 'Pesan baru').toString();
+            unawaited(_soundService.playChatNotification(isPing: isPing));
+            unawaited(
+              TauNotificationService.instance.showMessageNotification(
+                senderName: peerName,
+                messageText: text,
+                chatId: chatId,
+                senderPin: peerPin,
+              ),
+            );
+          }
+        });
+
+        _peerChatSubs[peerUid] = sub;
+      }
+    } catch (_) {}
   }
 
   void _toggleChatSelection(String uid) {
@@ -112,7 +237,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _listenIncomingCalls() {
     final myUid = FirebaseAuth.instance.currentUser?.uid;
     if (myUid == null) return;
-    _callSub = FirebaseDatabase.instance.ref('calls').onValue.listen((event) {
+    _callSub = FirebaseDatabase.instance.ref('calls').onValue.listen((event) async {
       if (!mounted || !event.snapshot.exists || event.snapshot.value == null) return;
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
       for (final entry in raw.entries) {
@@ -124,13 +249,39 @@ class _HomeScreenState extends State<HomeScreen> {
           _lastPromptedCallId = callId;
           final callerUid = (data['callerUid'] ?? '').toString();
           final isVideo = (data['callType'] ?? 'audio').toString() == 'video';
-          _soundService.startCallRingtone();
+
+          String callerName = 'Penelepon tau';
+          String callerPin = '';
+          try {
+            final userSnap = await FirebaseDatabase.instance.ref('users/$callerUid').get();
+            if (userSnap.exists && userSnap.value is Map) {
+              final uMap = Map<dynamic, dynamic>.from(userSnap.value as Map);
+              final n = (uMap['name'] ?? '').toString().trim();
+              if (n.isNotEmpty) callerName = n;
+              callerPin = (uMap['pin'] ?? '').toString().trim();
+            }
+          } catch (_) {}
+
+          if (!mounted) return;
+          unawaited(_soundService.startCallRingtone());
+          unawaited(
+            TauNotificationService.instance.showCallNotification(
+              callerName: callerName,
+              callerPin: callerPin,
+              chatId: callId,
+              isMissed: false,
+            ),
+          );
           showDialog(
             context: context,
             barrierDismissible: false,
             builder: (ctx) => AlertDialog(
               title: Text(isVideo ? 'Video Call Masuk' : 'Telpon Masuk'),
-              content: Text('Panggilan dari pengguna PIN/UID: $callerUid'),
+              content: Text(
+                callerPin.isNotEmpty
+                    ? 'Panggilan dari $callerName (PIN: $callerPin)'
+                    : 'Panggilan dari $callerName',
+              ),
               actions: [
                 TextButton(
                   onPressed: () async {
@@ -151,8 +302,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       MaterialPageRoute(
                         builder: (_) => CallScreen(
                           peerUid: callerUid,
-                          peerName: 'Penelepon tau',
-                          peerPin: '',
+                          peerName: callerName,
+                          peerPin: callerPin,
                           isVideo: isVideo,
                         ),
                       ),
@@ -291,6 +442,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text(msg)),
                 );
+                final uid = FirebaseAuth.instance.currentUser?.uid;
+                if (uid != null && uid.isNotEmpty) {
+                  unawaited(_attachBackgroundChatListeners(uid));
+                }
               } catch (e) {
                 if (!mounted) return;
                 ScaffoldMessenger.of(context).showSnackBar(
@@ -476,40 +631,6 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
     );
-  }
-
-  Future<void> _confirmDeleteContact(String contactUid, String contactName) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Hapus Kontak'),
-        content: Text('Hapus "$contactName" dari daftar kontak Anda?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-    try {
-      await _chatService.deleteContact(contactUid);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Kontak "$contactName" dihapus.')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menghapus kontak: $e')),
-      );
-    }
   }
 
   Widget _buildChatTab() {
@@ -886,185 +1007,72 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildStatusTab() {
     final isDark = appThemeService.isDarkMode;
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamStatuses(),
-      builder: (context, snapshot) {
-        final statuses = snapshot.data ?? [];
-        return ListView(
-          padding: const EdgeInsets.all(12),
-          children: [
-            _buildServerNoticeBanner(isDark),
-            Card(
-              child: ListTile(
-                leading: _buildAvatarWidget(name: _myName, photoBase64: _myPhotoBase64, radius: 22),
-                title: Text(_myName, style: const TextStyle(fontWeight: FontWeight.bold)),
-                subtitle: Text(_myStatus),
-                trailing: TextButton(
-                  onPressed: _showPostStatusDialog,
-                  child: const Text('Update'),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            if (statuses.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: Text('Belum ada pembaruan status terbaru.')),
-              )
-            else
-              ...statuses.map((st) {
-                final author = (st['authorName'] ?? 'Pengguna tau').toString();
-                final pin = (st['authorPin'] ?? '').toString();
-                final mood = (st['mood'] ?? 'Online').toString();
-                final content = (st['content'] ?? '').toString();
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 8),
-                  child: ListTile(
-                    title: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(author, style: const TextStyle(fontWeight: FontWeight.bold)),
-                        Text(
-                          mood,
-                          style: const TextStyle(fontSize: 12, color: Color(0xFFF27624), fontWeight: FontWeight.w600),
-                        ),
-                      ],
-                    ),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SizedBox(height: 4),
-                        Text(content),
-                        if (pin.isNotEmpty) ...[
-                          const SizedBox(height: 4),
-                          Text('PIN: $pin', style: const TextStyle(fontSize: 11)),
-                        ],
-                      ],
-                    ),
-                  ),
-                );
-              }),
-          ],
-        );
-      },
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+          child: _buildServerNoticeBanner(isDark),
+        ),
+        Expanded(
+          child: TauStatusScreen(
+            currentUserName: _myName,
+            currentUserPin: _myPin,
+            currentUserPhotoBase64: _myPhotoBase64,
+          ),
+        ),
+      ],
     );
   }
 
   Widget _buildContactsTab() {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamContacts(),
-      builder: (context, snapshot) {
-        final contacts = snapshot.data ?? [];
-        return Column(
-          children: [
-            ContactRequestConfirmHelper.buildIncomingRequestsBanner(
-              context: context,
-              chatService: _chatService,
-            ),
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      onPressed: _showAddContactDialog,
-                      icon: const Icon(Icons.person_add_alt_1_rounded),
-                      label: const Text('Tambah via PIN'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton.icon(
-                    onPressed: () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => PinBarcodeScreen(pin: _myPin, displayName: _myName),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.qr_code_2_rounded),
-                    label: const Text('Barcode/QR'),
-                  ),
-                ],
+    return Column(
+      children: [
+        ContactRequestConfirmHelper.buildIncomingRequestsBanner(
+          context: context,
+          chatService: _chatService,
+        ),
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: _showAddContactDialog,
+                  icon: const Icon(Icons.person_add_alt_1_rounded),
+                  label: const Text('Tambah via PIN'),
+                ),
               ),
-            ),
-            Expanded(
-              child: contacts.isEmpty
-                  ? const Center(child: Text('Daftar kontak masih kosong.'))
-                  : ListView.separated(
-                      itemCount: contacts.length,
-                      separatorBuilder: (_, __) => const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final c = contacts[index];
-                        final name = (c['name'] ?? 'Kontak').toString();
-                        final pin = (c['pin'] ?? '').toString();
-                        final peerUid = (c['uid'] ?? '').toString();
-                        final photoB64 = (c['photoBase64'] ?? '').toString();
-                        final isPending = c['isPending'] == true ||
-                            (c['friendStatus'] ?? '').toString().toLowerCase() == 'pending';
-
-                        return ListTile(
-                          leading: _buildAvatarWidget(name: name, photoBase64: photoB64, radius: 20),
-                          title: Row(
-                            children: [
-                              Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
-                              if (isPending) ...[
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFF27624).withOpacity(0.18),
-                                    borderRadius: BorderRadius.circular(6),
-                                    border: Border.all(color: const Color(0xFFF27624)),
-                                  ),
-                                  child: const Text(
-                                    'Pending',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.bold,
-                                      color: Color(0xFFF27624),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          subtitle: Text(isPending ? 'Menunggu konfirmasi  •  PIN: $pin' : 'PIN: $pin'),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: const Icon(Icons.chat_bubble_rounded),
-                                tooltip: 'Chat',
-                                onPressed: () async {
-                                  await _chatService.unhideChatPeer(peerUid);
-                                  if (!mounted) return;
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => ChatScreen(
-                                        peerUid: peerUid,
-                                        peerName: name,
-                                        peerPin: pin,
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.delete_outline_rounded, color: Colors.redAccent),
-                                tooltip: 'Hapus Kontak',
-                                onPressed: () => _confirmDeleteContact(peerUid, name),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: () async {
+                  final res = await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => PinBarcodeScreen(pin: _myPin, displayName: _myName),
                     ),
-            ),
-          ],
-        );
-      },
+                  );
+                  if (!mounted) return;
+                  final uid = FirebaseAuth.instance.currentUser?.uid;
+                  if (uid != null && uid.isNotEmpty) {
+                    unawaited(_attachBackgroundChatListeners(uid));
+                  }
+                  if (res is Map && res['added'] == true) {
+                    setState(() {});
+                  }
+                },
+                icon: const Icon(Icons.qr_code_2_rounded),
+                label: const Text('Barcode/QR'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: TauContactListScreen(
+            myName: _myName,
+            myPin: _myPin,
+          ),
+        ),
+      ],
     );
   }
 
@@ -1175,6 +1183,12 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _callSub?.cancel();
+    _reqNotifySub?.cancel();
+    _notifTapSub?.cancel();
+    for (final sub in _peerChatSubs.values) {
+      unawaited(sub.cancel());
+    }
+    _peerChatSubs.clear();
     super.dispose();
   }
 
