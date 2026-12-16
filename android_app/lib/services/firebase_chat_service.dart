@@ -224,7 +224,7 @@ class FirebaseChatService {
   Stream<List<Map<String, dynamic>>> streamIncomingContactRequests() {
     if (currentUid.isEmpty) return const Stream.empty();
     return _contactRequestsRef.child(currentUid).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
       final list = <Map<String, dynamic>>[];
       for (final entry in raw.entries) {
@@ -362,9 +362,9 @@ class FirebaseChatService {
   Stream<List<Map<String, dynamic>>> streamContacts() {
     if (currentUid.isEmpty) return const Stream.empty();
     return _contactsRef.onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.where((e) => e.value is Map).map((e) {
+      return raw.entries.where((e) => e.value is Map).map<Map<String, dynamic>>((e) {
         final item = Map<String, dynamic>.from(e.value as Map);
         item['uid'] = e.key.toString();
         final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
@@ -383,7 +383,7 @@ class FirebaseChatService {
     if (currentUid.isEmpty) return const Stream.empty();
     return Stream<List<Map<String, dynamic>>>.multi((controller) async {
       Set<String> hiddenPeers = await getHiddenChatPeers();
-      List<Map<String, dynamic>> latestContacts = const [];
+      List<Map<String, dynamic>> latestContacts = const <Map<String, dynamic>>[];
 
       void emitFiltered() {
         if (controller.isClosed) return;
@@ -398,12 +398,12 @@ class FirebaseChatService {
         (event) async {
           hiddenPeers = await getHiddenChatPeers();
           if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
-            latestContacts = const [];
+            latestContacts = const <Map<String, dynamic>>[];
             emitFiltered();
             return;
           }
           final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-          latestContacts = raw.entries.where((e) => e.value is Map).map((e) {
+          latestContacts = raw.entries.where((e) => e.value is Map).map<Map<String, dynamic>>((e) {
             final item = Map<String, dynamic>.from(e.value as Map);
             item['uid'] = e.key.toString();
             final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
@@ -536,13 +536,15 @@ class FirebaseChatService {
     if (currentUid.isEmpty) return const Stream.empty();
     final chatId = buildChatId(currentUid, peerUid);
     return _chatsRef.child(chatId).child('messages').onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = raw.entries.map((e) {
+      final list = <Map<String, dynamic>>[];
+      for (final e in raw.entries) {
+        if (e.value is! Map) continue;
         final item = Map<String, dynamic>.from(e.value as Map);
         item['id'] = e.key.toString();
-        return item;
-      }).toList();
+        list.add(item);
+      }
       list.sort((a, b) {
         final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
         final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
@@ -663,13 +665,16 @@ class FirebaseChatService {
 
   Stream<List<Map<String, dynamic>>> streamGroups() {
     return _groupsRef.onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.map((e) {
+      final list = <Map<String, dynamic>>[];
+      for (final e in raw.entries) {
+        if (e.value is! Map) continue;
         final item = Map<String, dynamic>.from(e.value as Map);
         item['id'] = e.key.toString();
-        return item;
-      }).toList();
+        list.add(item);
+      }
+      return list;
     });
   }
 
@@ -705,13 +710,15 @@ class FirebaseChatService {
 
   Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
     return _groupMessagesRef.child(groupId).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = raw.entries.map((e) {
+      final list = <Map<String, dynamic>>[];
+      for (final e in raw.entries) {
+        if (e.value is! Map) continue;
         final item = Map<String, dynamic>.from(e.value as Map);
         item['id'] = e.key.toString();
-        return item;
-      }).toList();
+        list.add(item);
+      }
       list.sort((a, b) {
         final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
         final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
@@ -744,13 +751,15 @@ class FirebaseChatService {
 
   Stream<List<Map<String, dynamic>>> streamStatuses() {
     return _statusesRef.onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return [];
+      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
       final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = raw.entries.map((e) {
-        final item = Map<dynamic, dynamic>.from(e.value as Map);
+      final list = <Map<String, dynamic>>[];
+      for (final e in raw.entries) {
+        if (e.value is! Map) continue;
+        final item = Map<String, dynamic>.from(e.value as Map);
         item['id'] = e.key.toString();
-        return item;
-      }).toList();
+        list.add(item);
+      }
       list.sort((a, b) {
         final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
         final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;

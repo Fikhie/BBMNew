@@ -51,7 +51,6 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _showEmoji = false;
   bool _showMoreMenu = false;
 
-  // Mode pilih banyak pesan (aktif setelah tekan lama pada pesan)
   final Set<String> _selectedMsgIds = {};
   bool _isDeletingMsgs = false;
 
