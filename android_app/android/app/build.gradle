@@ -11,17 +11,19 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
-def releaseStoreFilePath = System.getenv("KEYSTORE_PATH") ?: (keystoreProperties["storeFile"] ?: "release-keystore.jks")
-def releaseStoreFile = rootProject.file(releaseStoreFilePath).exists()
-        ? rootProject.file(releaseStoreFilePath)
-        : file(releaseStoreFilePath)
-def releaseStorePassword = System.getenv("STORE_PASSWORD") ?: (keystoreProperties["storePassword"] ?: "")
-def releaseKeyAlias = System.getenv("KEY_ALIAS") ?: (keystoreProperties["keyAlias"] ?: "")
-def releaseKeyPassword = System.getenv("KEY_PASSWORD") ?: (keystoreProperties["keyPassword"] ?: "")
+def rawStorePath = (System.getenv("KEYSTORE_PATH") ?: (keystoreProperties["storeFile"] ?: "release-keystore.jks")).toString().trim()
+def candFromApp = project.file(rawStorePath)
+def candFromRoot = rootProject.file(rawStorePath)
+def releaseStoreFile = candFromApp.exists() ? candFromApp : candFromRoot
+
+def releaseStorePassword = (System.getenv("STORE_PASSWORD") ?: (keystoreProperties["storePassword"] ?: "")).toString().trim()
+def releaseKeyAlias = (System.getenv("KEY_ALIAS") ?: (keystoreProperties["keyAlias"] ?: "")).toString().trim()
+def releaseKeyPassword = (System.getenv("KEY_PASSWORD") ?: (keystoreProperties["keyPassword"] ?: "")).toString().trim()
+
 def hasReleaseSigning = releaseStoreFile.exists() &&
-        !releaseStorePassword.toString().isEmpty() &&
-        !releaseKeyAlias.toString().isEmpty() &&
-        !releaseKeyPassword.toString().isEmpty()
+        !releaseStorePassword.isEmpty() &&
+        !releaseKeyAlias.isEmpty() &&
+        !releaseKeyPassword.isEmpty()
 
 android {
     namespace = "com.tau.classic"
@@ -59,7 +61,14 @@ android {
 
     buildTypes {
         release {
-            signingConfig = hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.release
+            } else {
+                logger.warn("WARNING: Release keystore credentials not found; falling back to debug signingConfig. Update APK across different signers will require uninstall first.")
+                signingConfig = signingConfigs.debug
+            }
+            minifyEnabled false
+            shrinkResources false
         }
     }
 }

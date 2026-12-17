@@ -44,25 +44,35 @@ jobs:
             exit 1
           fi
 
-      - name: Decode signing keystore if secret provided
+      - name: Decode and validate release signing keystore
         working-directory: ./android_app
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-keystore.jks
-            ls -lh android/app/release-keystore.jks
-          else
-            echo "KEYSTORE_BASE64 tidak diset; build release akan memakai fallback signingConfigs.debug."
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ]; then
+            echo "ERROR: Secret signing rilis belum lengkap (KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD, KEY_ALIAS)."
+            echo "Tanpa keystore tetap yang sama, update APK di HP akan bentrok dan harus uninstall dulu."
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > android/app/release-keystore.jks
+          ls -lh android/app/release-keystore.jks
 
-      - name: Install dependencies
+      - name: Install dependencies and clean old build artifacts
         working-directory: ./android_app
-        run: flutter pub get
+        run: |
+          flutter pub get
+          flutter clean
+          flutter pub get
 
       - name: Generate app launcher icons
         working-directory: ./android_app
-        run: dart run flutter_launcher_icons
+        run: |
+          dart run flutter_launcher_icons
+          ls -la android/app/src/main/res/mipmap-*
 
       - name: Build release APK (with retry on transient network/Maven rate-limit)
         working-directory: ./android_app
