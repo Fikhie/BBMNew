@@ -24,9 +24,10 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   final FirebaseChatService _chatService = FirebaseChatService();
   late MobileScannerController _scannerController;
 
+  bool _scannerExpanded = false;
   bool _isSubmitting = false;
   bool _permissionGranted = false;
-  bool _checkingPermission = true;
+  bool _checkingPermission = false;
   bool _startingCamera = false;
   bool _torchOn = false;
   int _scannerKeySeed = 0;
@@ -39,7 +40,6 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _scannerController = _createController();
-    _initCamera();
   }
 
   MobileScannerController _createController() {
@@ -53,7 +53,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (!_permissionGranted) return;
+    if (!_scannerExpanded || !_permissionGranted) return;
     if (state == AppLifecycleState.resumed) {
       unawaited(_restartScannerFresh(delay: const Duration(milliseconds: 250)));
     } else if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
@@ -67,7 +67,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     } catch (_) {}
   }
 
-  Future<void> _restartScannerFresh({Duration delay = const Duration(milliseconds: 200)}) async {
+  Future<void> _restartScannerFresh({Duration delay = const Duration(milliseconds: 220)}) async {
     if (_startingCamera || !mounted) return;
     _startingCamera = true;
     try {
@@ -87,7 +87,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       });
 
       await Future<void>.delayed(delay);
-      if (!mounted || !_permissionGranted) return;
+      if (!mounted || !_scannerExpanded || !_permissionGranted) return;
 
       await _scannerController.start();
       if (mounted) {
@@ -106,8 +106,9 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     }
   }
 
-  Future<void> _initCamera() async {
+  Future<void> _openAndStartScanner() async {
     setState(() {
+      _scannerExpanded = true;
       _checkingPermission = true;
       _cameraError = null;
     });
@@ -149,6 +150,16 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     }
   }
 
+  Future<void> _closeScanner() async {
+    await _stopScannerSafely();
+    if (!mounted) return;
+    setState(() {
+      _scannerExpanded = false;
+      _torchOn = false;
+      _cameraError = null;
+    });
+  }
+
   String _formatScannerError(MobileScannerException error) {
     final codeName = error.errorCode.name;
     final details = (error.errorDetails?.message ?? '').trim();
@@ -156,7 +167,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       return '$codeName ($details)';
     }
     if (codeName.toLowerCase().contains('generic')) {
-      return 'Generic error (perangkat/kamera sedang sibuk atau belum siap). Coba tutup aplikasi kamera lain atau tekan Mulai Ulang Kamera.';
+      return 'Generic error (perangkat/kamera sedang sibuk atau belum siap). Tutup kamera lain atau tekan Mulai Ulang Kamera.';
     }
     return 'Error kamera: $codeName';
   }
@@ -222,7 +233,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
           backgroundColor: Colors.redAccent,
         ),
       );
-      if (_permissionGranted) {
+      if (_scannerExpanded && _permissionGranted) {
         await _restartScannerFresh(delay: const Duration(milliseconds: 250));
       }
     } finally {
@@ -233,7 +244,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
-    if (_isSubmitting || !_permissionGranted) return;
+    if (_isSubmitting || !_scannerExpanded || !_permissionGranted) return;
 
     String? raw;
     for (final barcode in capture.barcodes) {
@@ -300,9 +311,38 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
     super.dispose();
   }
 
-  Widget _buildScannerBox() {
+  Widget _buildScannerPanel() {
+    if (!_scannerExpanded) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            children: [
+              const Icon(Icons.qr_code_scanner_rounded, size: 34, color: Color(0xFF0098DA)),
+              const SizedBox(height: 6),
+              const Text(
+                'Kamera scan dalam posisi tertutup. Tekan tombol untuk membuka pemindai.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _openAndStartScanner,
+                  icon: const Icon(Icons.camera_alt_rounded),
+                  label: const Text('Buka Kamera Scan QR / Barcode'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    Widget innerView;
     if (_checkingPermission) {
-      return const Center(
+      innerView = const Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -312,15 +352,13 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
           ],
         ),
       );
-    }
-
-    if (!_permissionGranted || _cameraError != null) {
-      return Padding(
+    } else if (!_permissionGranted || _cameraError != null) {
+      innerView = Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.no_photography_rounded, size: 42, color: Colors.redAccent),
+            const Icon(Icons.no_photography_rounded, size: 40, color: Colors.redAccent),
             const SizedBox(height: 8),
             Text(
               _cameraError ?? 'Kamera tidak tersedia.',
@@ -348,60 +386,85 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
           ],
         ),
       );
-    }
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        MobileScanner(
-          key: ValueKey('tau_scanner_$_scannerKeySeed'),
-          controller: _scannerController,
-          onDetect: _onDetect,
-          errorBuilder: (context, error, child) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.videocam_off_rounded, color: Colors.redAccent, size: 36),
-                    const SizedBox(height: 6),
-                    Text(
-                      _formatScannerError(error),
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                    const SizedBox(height: 8),
-                    ElevatedButton.icon(
-                      onPressed: () => _restartScannerFresh(delay: const Duration(milliseconds: 350)),
-                      icon: const Icon(Icons.refresh_rounded, size: 16),
-                      label: const Text('Mulai Ulang Kamera'),
-                    ),
-                  ],
+    } else {
+      innerView = Stack(
+        fit: StackFit.expand,
+        children: [
+          MobileScanner(
+            key: ValueKey('tau_scanner_$_scannerKeySeed'),
+            controller: _scannerController,
+            onDetect: _onDetect,
+            errorBuilder: (context, error, child) {
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.videocam_off_rounded, color: Colors.redAccent, size: 36),
+                      const SizedBox(height: 6),
+                      Text(
+                        _formatScannerError(error),
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 8),
+                      ElevatedButton.icon(
+                        onPressed: () => _restartScannerFresh(delay: const Duration(milliseconds: 350)),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('Mulai Ulang Kamera'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          IgnorePointer(
+            child: Center(
+              child: Container(
+                width: 170,
+                height: 170,
+                decoration: BoxDecoration(
+                  border: Border.all(color: const Color(0xFF0098DA), width: 2.5),
+                  borderRadius: BorderRadius.circular(14),
                 ),
               ),
-            );
-          },
-        ),
-        IgnorePointer(
-          child: Center(
-            child: Container(
-              width: 170,
-              height: 170,
-              decoration: BoxDecoration(
-                border: Border.all(color: const Color(0xFF0098DA), width: 2.5),
-                borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          if (_isSubmitting)
+            Container(
+              color: Colors.black54,
+              child: const Center(
+                child: CircularProgressIndicator(),
               ),
             ),
-          ),
-        ),
-        if (_isSubmitting)
-          Container(
-            color: Colors.black54,
-            child: const Center(
-              child: CircularProgressIndicator(),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 240,
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              color: const Color(0xFF141920),
+              child: innerView,
             ),
           ),
+        ),
+        const SizedBox(height: 8),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            onPressed: _closeScanner,
+            icon: const Icon(Icons.visibility_off_rounded, size: 18),
+            label: const Text('Tutup Kamera Scan'),
+          ),
+        ),
       ],
     );
   }
@@ -414,7 +477,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       appBar: AppBar(
         title: const Text('Barcode / QR PIN tau'),
         actions: [
-          if (_permissionGranted)
+          if (_scannerExpanded && _permissionGranted)
             IconButton(
               icon: Icon(_torchOn ? Icons.flash_off_rounded : Icons.flash_on_rounded),
               tooltip: 'Senter Kamera',
@@ -437,6 +500,7 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // 1. Bagian Atas: Info Profil & PIN
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -455,7 +519,17 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                       color: Color(0xFF0098DA),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // 2. Bagian Tengah: QR / Barcode PIN & Tombol Buka Scan
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
                   Container(
                     color: Colors.white,
                     padding: const EdgeInsets.all(10),
@@ -474,27 +548,14 @@ class _PinBarcodeScreenState extends State<PinBarcodeScreen> with WidgetsBinding
                       letterSpacing: 1.0,
                     ),
                   ),
+                  const SizedBox(height: 14),
+                  _buildScannerPanel(),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 14),
-          const Text(
-            'Scan QR / Barcode PIN Kontak',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 8),
-          SizedBox(
-            height: 250,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Container(
-                color: const Color(0xFF141920),
-                child: _buildScannerBox(),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
+          // 3. Bagian Bawah: Aksi Input PIN Manual
           OutlinedButton.icon(
             onPressed: _showManualPinDialog,
             icon: const Icon(Icons.edit_rounded),
