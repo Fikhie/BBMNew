@@ -81,15 +81,29 @@ class TauNotificationService {
     } catch (_) {}
   }
 
+  Future<void> triggerPingVibration() async {
+    try {
+      final hasVibrator = await Vibration.hasVibrator();
+      if (hasVibrator == true) {
+        await Vibration.vibrate(pattern: [0, 260, 120, 260, 120, 420]);
+      }
+    } catch (_) {}
+  }
+
   Future<void> showMessageNotification({
     required String senderName,
     required String messageText,
     String? chatId,
     String? senderPin,
     int? notificationId,
+    bool isPing = false,
   }) async {
     await init();
-    await _triggerGentleAlert();
+    if (isPing) {
+      await triggerPingVibration();
+    } else {
+      await _triggerGentleAlert();
+    }
 
     final id = notificationId ?? (DateTime.now().millisecondsSinceEpoch % 100000);
     final payload = 'chat|chatId=${chatId ?? ''}|pin=${senderPin ?? ''}';
@@ -101,11 +115,11 @@ class TauNotificationService {
       importance: Importance.high,
       priority: Priority.high,
       category: AndroidNotificationCategory.message,
-      ticker: 'Pesan baru dari $senderName',
+      ticker: isPing ? 'PING dari $senderName!' : 'Pesan baru dari $senderName',
       styleInformation: BigTextStyleInformation(
         messageText,
         contentTitle: senderName,
-        summaryText: 'Pesan tau',
+        summaryText: isPing ? 'PING tau' : 'Pesan tau',
       ),
     );
 

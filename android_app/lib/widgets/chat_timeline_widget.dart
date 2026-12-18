@@ -1,0 +1,252 @@
+import 'package:flutter/material.dart';
+
+enum ChatTimelineEntryType {
+  textMessage,
+  imageMessage,
+  videoMessage,
+  audioMessage,
+  locationMessage,
+  contactMessage,
+  callHistory,
+}
+
+enum CallHistoryStatus {
+  outgoing,
+  incomingAnswered,
+  missed,
+  declined,
+}
+
+class ChatTimelineEntry {
+  final String id;
+  final ChatTimelineEntryType type;
+  final String senderName;
+  final String senderPin;
+  final bool isMine;
+  final int timestampMs;
+  final String? text;
+  final String? mediaUrlOrBase64;
+  final bool isEdited;
+  final bool isDeletedForEveryone;
+  final bool isPing;
+  final CallHistoryStatus? callStatus;
+  final Duration? callDuration;
+
+  const ChatTimelineEntry({
+    required this.id,
+    required this.type,
+    required this.senderName,
+    required this.senderPin,
+    required this.isMine,
+    required this.timestampMs,
+    this.text,
+    this.mediaUrlOrBase64,
+    this.isEdited = false,
+    this.isDeletedForEveryone = false,
+    this.isPing = false,
+    this.callStatus,
+    this.callDuration,
+  });
+
+  factory ChatTimelineEntry.fromMap(
+    Map<dynamic, dynamic> raw, {
+    required String currentUid,
+    String currentUserPin = '',
+  }) {
+    final map = Map<String, dynamic>.from(raw);
+    final ts = _parseTimestampMs(
+      map['timestampMs'] ?? map['timestamp'] ?? map['createdAt'] ?? map['time'],
+    );
+    final senderUid = (map['senderUid'] ?? '').toString().trim();
+    final senderPin = (map['senderPin'] ?? map['pin'] ?? '').toString().trim().toUpperCase();
+    final isMine = (currentUid.isNotEmpty && senderUid == currentUid) ||
+        (currentUserPin.isNotEmpty && senderPin == currentUserPin.toUpperCase()) ||
+        map['isMine'] == true;
+
+    final kind = (map['entryKind'] ?? map['type'] ?? 'text').toString().toLowerCase();
+    if (kind == 'call_log' || kind == 'call' || kind == 'call_history' || map['callStatus'] != null) {
+      final rawCallStatus = (map['callStatus'] ?? map['status'] ?? '').toString().toLowerCase();
+      CallHistoryStatus statusEnum = CallHistoryStatus.incomingAnswered;
+      if (rawCallStatus.contains('out') || rawCallStatus.contains('keluar')) {
+        statusEnum = CallHistoryStatus.outgoing;
+      } else if (rawCallStatus.contains('miss') || rawCallStatus.contains('tak_terjawab') || rawCallStatus.contains('terlewat')) {
+        statusEnum = CallHistoryStatus.missed;
+      } else if (rawCallStatus.contains('declin') || rawCallStatus.contains('tolak')) {
+        statusEnum = CallHistoryStatus.declined;
+      }
+      int sec = 0;
+      final durRaw = map['durationSeconds'] ?? map['durationSec'] ?? map['duration'];
+      if (durRaw is int) sec = durRaw;
+      if (durRaw is String) sec = int.tryParse(durRaw) ?? 0;
+
+      return ChatTimelineEntry(
+        id: (map['id'] ?? 'call_$ts').toString(),
+        type: ChatTimelineEntryType.callHistory,
+        senderName: (map['senderName'] ?? map['callerName'] ?? (isMine ? 'Anda' : 'Kontak')).toString(),
+        senderPin: senderPin,
+        isMine: isMine,
+        timestampMs: ts,
+        text: (map['text'] ?? map['note'])?.toString(),
+        callStatus: statusEnum,
+        callDuration: Duration(seconds: sec < 0 ? 0 : sec),
+      );
+    }
+
+    ChatTimelineEntryType entryType = ChatTimelineEntryType.textMessage;
+    if (kind == 'image' || kind == 'photo' || kind == 'foto') entryType = ChatTimelineEntryType.imageMessage;
+    if (kind == 'video') entryType = ChatTimelineEntryType.videoMessage;
+    if (kind == 'audio' || kind == 'voice') entryType = ChatTimelineEntryType.audioMessage;
+    if (kind == 'location') entryType = ChatTimelineEntryType.locationMessage;
+    if (kind == 'contact') entryType = ChatTimelineEntryType.contactMessage;
+
+    return ChatTimelineEntry(
+      id: (map['id'] ?? 'msg_$ts').toString(),
+      type: entryType,
+      senderName: (map['senderName'] ?? (isMine ? 'Anda' : 'Kontak')).toString(),
+      senderPin: senderPin,
+      isMine: isMine,
+      timestampMs: ts,
+      text: (map['text'] ?? map['message'] ?? '').toString(),
+      mediaUrlOrBase64: (map['mediaBase64'] ?? map['mediaUrl'] ?? '').toString(),
+      isEdited: map['isEdited'] == true,
+      isDeletedForEveryone: map['isDeletedForEveryone'] == true || kind == 'deleted',
+      isPing: map['isPing'] == true || kind == 'ping',
+    );
+  }
+
+  static int _parseTimestampMs(dynamic raw) {
+    if (raw is int) return raw > 9999999999 ? raw : raw * 1000;
+    if (raw is double) {
+      final v = raw.toInt();
+      return v > 9999999999 ? v : v * 1000;
+    }
+    if (raw is String) {
+      final asInt = int.tryParse(raw.trim());
+      if (asInt != null) return asInt > 9999999999 ? asInt : asInt * 1000;
+      final dt = DateTime.tryParse(raw.trim());
+      if (dt != null) return dt.millisecondsSinceEpoch;
+    }
+    return DateTime.now().millisecondsSinceEpoch;
+  }
+}
+
+class ChatChronologicalTimeline extends StatelessWidget {
+  final List<ChatTimelineEntry> entries;
+  final Set<String> selectedIds;
+  final void Function(ChatTimelineEntry entry)? onLongPressEntry;
+  final void Function(ChatTimelineEntry entry)? onTapEntry;
+  final void Function(ChatTimelineEntry entry)? onTapCallEntry;
+
+  const ChatChronologicalTimeline({
+    super.key,
+    required this.entries,
+    this.selectedIds = const <String>{},
+    this.onLongPressEntry,
+    this.onTapEntry,
+    this.onTapCallEntry,
+  });
+
+  String _formatClock(int timestampMs) {
+    final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs).toLocal();
+    return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = List<ChatTimelineEntry>.from(entries)
+      ..sort((a, b) {
+        final cmp = a.timestampMs.compareTo(b.timestampMs);
+        return cmp != 0 ? cmp : a.id.compareTo(b.id);
+      });
+
+    if (sorted.isEmpty) {
+      return const Center(child: Text('Belum ada pesan atau riwayat panggilan.', style: TextStyle(color: Colors.white54)));
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      itemCount: sorted.length,
+      itemBuilder: (context, index) {
+        final item = sorted[index];
+        final clock = _formatClock(item.timestampMs);
+
+        if (item.type == ChatTimelineEntryType.callHistory) {
+          final isMissed = item.callStatus == CallHistoryStatus.missed || item.callStatus == CallHistoryStatus.declined;
+          final color = isMissed ? Colors.redAccent : Colors.tealAccent;
+          return Center(
+            child: InkWell(
+              onTap: onTapCallEntry != null ? () => onTapCallEntry!(item) : null,
+              child: Container(
+                margin: const EdgeInsets.symmetric(vertical: 5),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: color.withOpacity(0.35)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(isMissed ? Icons.call_missed : Icons.call, size: 15, color: color),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${item.text ?? 'Riwayat panggilan'} • $clock',
+                      style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        final selected = selectedIds.contains(item.id);
+        final canSelect = !item.isDeletedForEveryone;
+
+        return GestureDetector(
+          onLongPress: canSelect && onLongPressEntry != null ? () => onLongPressEntry!(item) : null,
+          onTap: onTapEntry != null ? () => onTapEntry!(item) : null,
+          child: Align(
+            alignment: item.isMine ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              constraints: const BoxConstraints(maxWidth: 310),
+              decoration: BoxDecoration(
+                color: selected
+                    ? Colors.teal
+                    : (item.isMine ? const Color(0xFF1E4F61) : const Color(0xFF1B2430)),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: item.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.isDeletedForEveryone ? 'Pesan ini telah dihapus' : (item.text ?? ''),
+                    style: TextStyle(
+                      color: item.isDeletedForEveryone ? Colors.white54 : Colors.white,
+                      fontStyle: item.isDeletedForEveryone ? FontStyle.italic : FontStyle.normal,
+                      fontWeight: item.isPing ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (item.isEdited && !item.isDeletedForEveryone)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 6),
+                          child: Text('diedit', style: TextStyle(color: Colors.white54, fontSize: 10, fontStyle: FontStyle.italic)),
+                        ),
+                      Text(clock, style: const TextStyle(color: Colors.white54, fontSize: 10)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
