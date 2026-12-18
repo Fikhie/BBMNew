@@ -56,6 +56,7 @@ class FirebaseChatService {
   }
 
   DatabaseReference get _usersRef => _db.ref('users');
+  DatabaseReference get _pinIndexRef => _db.ref('pin_index');
   DatabaseReference get _contactsRef => _db.ref('contacts/$currentUid');
   DatabaseReference get _contactRequestsRef => _db.ref('contact_requests');
   DatabaseReference get _chatsRef => _db.ref('chats');
@@ -80,6 +81,15 @@ class FirebaseChatService {
   }
 
   String _hiddenPeersPrefKey(String uid) => 'tau_hidden_chat_peers_v1_$uid';
+
+  Future<void> syncPinIndex(String pin, String uid) async {
+    final cleanPin = _normalizePin(pin);
+    final cleanUid = uid.trim();
+    if (cleanPin.isEmpty || cleanUid.isEmpty) return;
+    try {
+      await _pinIndexRef.child(cleanPin).set(cleanUid);
+    } catch (_) {}
+  }
 
   Future<Set<String>> getHiddenChatPeers() async {
     if (currentUid.isEmpty) return <String>{};
@@ -137,6 +147,25 @@ class FirebaseChatService {
 
   Future<Map<String, dynamic>?> findUserByPin(String pin) async {
     final cleanPin = _normalizePin(pin);
+    if (cleanPin.isEmpty) return null;
+
+    // 1. Coba lewat /pin_index/<PIN> -> /users/<uid> (aman untuk Rules ketat)
+    try {
+      final idxSnap = await _pinIndexRef.child(cleanPin).get();
+      if (idxSnap.exists && idxSnap.value != null) {
+        final uid = idxSnap.value.toString().trim();
+        if (uid.isNotEmpty) {
+          final userSnap = await _usersRef.child(uid).get();
+          if (userSnap.exists && userSnap.value is Map) {
+            final data = Map<String, dynamic>.from(userSnap.value as Map);
+            data['uid'] = uid;
+            return data;
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Fallback query langsung /users (butuh .indexOn: "pin" & izin baca /users)
     final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
     if (!snap.exists || snap.value == null) return null;
     final raw = Map<dynamic, dynamic>.from(snap.value as Map);
@@ -189,6 +218,10 @@ class FirebaseChatService {
     final targetPin = _normalizePin((target['pin'] ?? cleanPin).toString());
     final targetStatusMsg = (target['statusMessage'] ?? 'Tersedia di tau').toString();
     final targetPhoto = (target['photoBase64'] ?? '').toString();
+
+    if (myPin.isNotEmpty) {
+      await syncPinIndex(myPin, currentUid);
+    }
 
     await _db.ref().update({
       'contacts/$currentUid/$targetUid': {
@@ -916,6 +949,38 @@ class FirebaseChatService {
     }
   }
 
+  Future<void> updateStatus(String statusId, Map<String, dynamic> updates) async {
+    final cleanId = statusId.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('ID status tidak valid.');
+    }
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+
+    final snap = await _statusesRef.child(cleanId).get();
+    if (snap.exists && snap.value is Map) {
+      final map = Map<dynamic, dynamic>.from(snap.value as Map);
+      final ownerUid = (map['uid'] ?? map['authorUid'] ?? '').toString().trim();
+      if (ownerUid.isNotEmpty && ownerUid != currentUid) {
+        throw Exception('Anda hanya dapat mengedit status milik sendiri.');
+      }
+    }
+
+    final text = (updates['text'] ?? updates['content'] ?? '').toString().trim();
+    final mood = (updates['mood'] ?? '').toString().trim();
+    final payload = <String, dynamic>{
+      'text': text,
+      'content': text,
+      'updatedAt': ServerValue.timestamp,
+    };
+    if (mood.isNotEmpty) {
+      payload['mood'] = mood;
+    }
+
+    await _statusesRef.child(cleanId).update(payload);
+  }
+
   Future<void> toggleStatusLike(String statusId, String pinOrUid) async {
     final cleanId = statusId.trim();
     final cleanKey = _normalizePin(pinOrUid).isNotEmpty ? _normalizePin(pinOrUid) : pinOrUid.trim();
@@ -942,6 +1007,47 @@ class FirebaseChatService {
       'timeLabel': (commentData['timeLabel'] ?? '').toString(),
       'timestamp': ServerValue.timestamp,
     });
+  }
+
+  Future<void> deleteStatusComment(
+    String statusId,
+    int commentIndex, [
+    Map<String, dynamic>? comment,
+  ]) async {
+    final cleanId = statusId.trim();
+    if (cleanId.isEmpty) {
+      throw Exception('ID status tidak valid.');
+    }
+    if (currentUid.isEmpty) {
+      throw Exception('Sesi login tidak aktif.');
+    }
+
+    final commentId = (comment?['id'] ?? '').toString().trim();
+    if (commentId.isNotEmpty) {
+      await _statusesRef.child(cleanId).child('comments').child(commentId).remove();
+      return;
+    }
+
+    final snap = await _statusesRef.child(cleanId).child('comments').get();
+    if (!snap.exists || snap.value == null) return;
+
+    if (snap.value is List) {
+      final list = List<dynamic>.from(snap.value as List);
+      if (commentIndex >= 0 && commentIndex < list.length) {
+        list.removeAt(commentIndex);
+        await _statusesRef.child(cleanId).child('comments').set(list);
+      }
+    } else if (snap.value is Map) {
+      final map = Map<dynamic, dynamic>.from(snap.value as Map);
+      final keys = map.keys.toList();
+      if (commentIndex >= 0 && commentIndex < keys.length) {
+        await _statusesRef
+            .child(cleanId)
+            .child('comments')
+            .child(keys[commentIndex].toString())
+            .remove();
+      }
+    }
   }
 
   Future<void> deleteStatus(String statusId) async {
