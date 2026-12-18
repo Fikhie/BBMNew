@@ -22,4 +22,27 @@ do
     cp -f "${SCRIPT_DIR}/${f}" "${TARGET_DIR}/${f}"
   fi
 done
-echo "Applied tau_ready_patch_v7 successfully to ${TARGET_DIR}."
+
+# Fail fast if any required compatibility method is missing
+python3 - <<'PY' "${TARGET_DIR}/lib/services/firebase_chat_service.dart"
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+t = p.read_text(encoding="utf-8")
+needed = [
+    "sendGroupMessage(",
+    "streamGroupMessages(",
+    "deleteContact(",
+    "deleteStatus(",
+    "createStatus(",
+    "streamStatuses(",
+    "addStatusComment(",
+    "toggleStatusLike(",
+    "deleteMessages(",
+    "deleteChat(",
+    "markMessageRead(",
+]
+missing = [m for m in needed if m not in t]
+if missing:
+    raise SystemExit(f"ERROR: Missing methods in firebase_chat_service.dart: {missing}")
+print("Verified all compatibility methods in", p)
+PY
