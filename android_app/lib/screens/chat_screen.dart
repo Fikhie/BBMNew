@@ -102,15 +102,6 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {}
   }
 
-  Future<void> _refreshChat() async {
-    await _syncPeerFromMasterContact();
-    try {
-      await _chatService.unhideChatPeer(widget.peerUid);
-    } catch (_) {}
-    _scrollToBottom(animated: false);
-    if (mounted) setState(() {});
-  }
-
   Uint8List? _tryDecodeBase64(String raw) {
     if (raw.trim().isEmpty) return null;
     try {
@@ -757,14 +748,12 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: Stack(
               children: [
-                RefreshIndicator(
-                  onRefresh: _refreshChat,
-                  child: StreamBuilder<List<Map<String, dynamic>>>(
+                StreamBuilder<List<Map<String, dynamic>>>(
                     stream: _chatService.streamMessages(widget.peerUid),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
                         return ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
+                          physics: const ClampingScrollPhysics(),
                           children: [
                             SizedBox(
                               height: MediaQuery.of(context).size.height * 0.55,
@@ -798,7 +787,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       }
                       if (msgs.isEmpty) {
                         return ListView(
-                          physics: const AlwaysScrollableScrollPhysics(),
+                          physics: const ClampingScrollPhysics(),
                           children: [
                             SizedBox(
                               height: MediaQuery.of(context).size.height * 0.55,
@@ -811,7 +800,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       }
                       return ListView.builder(
                         controller: _scrollCtrl,
-                        physics: const AlwaysScrollableScrollPhysics(),
+                        physics: const ClampingScrollPhysics(),
                         padding: const EdgeInsets.all(12),
                         itemCount: msgs.length,
                         itemBuilder: (context, index) {

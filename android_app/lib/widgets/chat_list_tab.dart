@@ -26,14 +26,14 @@ class _ChatListTabState extends State<ChatListTab> {
   String _query = '';
   bool _selectionMode = false;
   final Set<String> _selectedUids = <String>{};
-  int _refreshTick = 0;
+  Map<String, Map<String, dynamic>> _contactsByUid = <String, Map<String, dynamic>>{};
+  Map<String, Map<String, dynamic>> _contactsByPin = <String, Map<String, dynamic>>{};
 
   @override
   void initState() {
     super.initState();
-    _contactSub = _localStore.changes.listen((_) {
-      if (mounted) setState(() => _refreshTick++);
-    });
+    _reloadMasterContacts();
+    _contactSub = _localStore.changes.listen((_) => _reloadMasterContacts());
   }
 
   @override
@@ -43,19 +43,47 @@ class _ChatListTabState extends State<ChatListTab> {
     super.dispose();
   }
 
-  Uint8List? _tryDecodeBase64(String raw) {
-    if (raw.trim().isEmpty) return null;
+  String _normPin(String raw) => raw.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
+
+  String _extractPhoto(Map<String, dynamic>? m) {
+    if (m == null) return '';
+    for (final k in const ['photoBase64', 'peerPhotoBase64', 'avatarBase64', 'photo', 'avatar']) {
+      final v = (m[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
+
+  Future<void> _reloadMasterContacts() async {
     try {
-      final cleaned = raw.contains(',') ? raw.split(',').last.trim() : raw.trim();
-      return base64Decode(cleaned);
+      final list = await _localStore.getContacts();
+      final byUid = <String, Map<String, dynamic>>{};
+      final byPin = <String, Map<String, dynamic>>{};
+      for (final c in list) {
+        final copy = Map<String, dynamic>.from(c);
+        final uid = (copy['uid'] ?? copy['peerUid'] ?? '').toString().trim();
+        final pin = _normPin((copy['pin'] ?? copy['peerPin'] ?? '').toString());
+        if (uid.isNotEmpty) byUid[uid] = copy;
+        if (pin.isNotEmpty) byPin[pin] = copy;
+      }
+      if (!mounted) return;
+      setState(() {
+        _contactsByUid = byUid;
+        _contactsByPin = byPin;
+      });
+    } catch (_) {}
+  }
+
+  Uint8List? _tryDecodeBase64(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final cleaned = trimmed.contains(',') ? trimmed.split(',').last.trim() : trimmed;
+      final normalized = cleaned.replaceAll(RegExp(r'\s+'), '');
+      return base64Decode(normalized);
     } catch (_) {
       return null;
     }
-  }
-
-  Future<void> _handleRefresh() async {
-    await Future.delayed(const Duration(milliseconds: 250));
-    if (mounted) setState(() => _refreshTick++);
   }
 
   void _toggleSelection(String uid) {
@@ -82,6 +110,17 @@ class _ChatListTabState extends State<ChatListTab> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('${targets.length} chat dihapus (kontak tetap ada).')),
     );
+  }
+
+  Map<String, dynamic>? _matchMaster(String uid, String pin) {
+    if (uid.isNotEmpty && _contactsByUid.containsKey(uid)) {
+      return _contactsByUid[uid];
+    }
+    final norm = _normPin(pin);
+    if (norm.isNotEmpty && _contactsByPin.containsKey(norm)) {
+      return _contactsByPin[norm];
+    }
+    return null;
   }
 
   @override
@@ -130,108 +169,108 @@ class _ChatListTabState extends State<ChatListTab> {
             ),
           ),
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: _handleRefresh,
-            child: StreamBuilder<List<Map<String, dynamic>>>(
-              key: ValueKey('chat_list_$_refreshTick'),
-              stream: widget.chatService.streamChatList(),
-              builder: (context, snapshot) {
-                final rawItems = snapshot.data ?? const <Map<String, dynamic>>[];
-                final filtered = rawItems.where((item) {
-                  if (_query.isEmpty) return true;
-                  final name = (item['peerName'] ?? item['name'] ?? '').toString().toLowerCase();
-                  final pin = (item['peerPin'] ?? item['pin'] ?? '').toString().toLowerCase();
-                  return name.contains(_query) || pin.contains(_query);
-                }).toList();
+          child: StreamBuilder<List<Map<String, dynamic>>>(
+            stream: widget.chatService.streamChatList(),
+            builder: (context, snapshot) {
+              final rawItems = snapshot.data ?? const <Map<String, dynamic>>[];
 
-                if (filtered.isEmpty) {
-                  return ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: const [
-                      SizedBox(height: 180),
-                      Center(child: Text('Belum ada percakapan. Tarik ke bawah untuk refresh.')),
-                    ],
-                  );
-                }
+              final enriched = rawItems.map((item) {
+                final uid = (item['peerUid'] ?? item['uid'] ?? '').toString().trim();
+                final basePin = (item['peerPin'] ?? item['pin'] ?? '').toString().trim();
+                final baseName = (item['peerName'] ?? item['name'] ?? 'Pengguna').toString().trim();
+                final basePhoto = _extractPhoto(item);
 
-                return ListView.separated(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  itemCount: filtered.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1),
-                  itemBuilder: (context, index) {
-                    final item = filtered[index];
-                    final uid = (item['peerUid'] ?? item['uid'] ?? '').toString();
-                    final baseName = (item['peerName'] ?? item['name'] ?? 'Pengguna').toString();
-                    final basePin = (item['peerPin'] ?? item['pin'] ?? '').toString();
-                    final basePhoto = (item['photoBase64'] ?? item['peerPhotoBase64'] ?? '').toString();
-                    final lastMsg = (item['lastMessage'] ?? '').toString();
-                    final isSelected = _selectedUids.contains(uid);
+                final master = _matchMaster(uid, basePin);
+                final masterName = (master?['name'] ?? '').toString().trim();
+                final masterPin = (master?['pin'] ?? '').toString().trim();
+                final masterPhoto = _extractPhoto(master);
 
-                    return FutureBuilder<Map<String, dynamic>?>(
-                      future: _localStore.findContact(uid: uid, pin: basePin),
-                      builder: (context, cSnap) {
-                        final master = cSnap.data;
-                        final name = (master?['name'] ?? '').toString().trim().isNotEmpty
-                            ? master!['name'].toString().trim()
-                            : baseName;
-                        final pin = (master?['pin'] ?? '').toString().trim().isNotEmpty
-                            ? master!['pin'].toString().trim()
-                            : basePin;
-                        final photoRaw = (master?['photoBase64'] ?? '').toString().trim().isNotEmpty
-                            ? master!['photoBase64'].toString().trim()
-                            : basePhoto;
-                        final photoBytes = _tryDecodeBase64(photoRaw);
-                        final initial = name.isNotEmpty ? name[0].toUpperCase() : 'T';
+                final name = masterName.isNotEmpty ? masterName : baseName;
+                final pin = masterPin.isNotEmpty ? masterPin : basePin;
+                final photo = masterPhoto.isNotEmpty ? masterPhoto : basePhoto;
 
-                        return ListTile(
-                          selected: isSelected,
-                          selectedTileColor: const Color(0xFF0098DA).withOpacity(0.14),
-                          leading: CircleAvatar(
-                            backgroundColor: const Color(0xFF0098DA),
-                            backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
-                            child: photoBytes == null
-                                ? Text(initial, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))
-                                : null,
-                          ),
-                          title: Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                          subtitle: Text(
-                            lastMsg.isNotEmpty ? lastMsg : 'PIN: $pin',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          trailing: isSelected
-                              ? const Icon(Icons.check_circle, color: Color(0xFF0098DA))
-                              : null,
-                          onLongPress: () => _toggleSelection(uid),
-                          onTap: () {
-                            if (_selectionMode) {
-                              _toggleSelection(uid);
-                            } else {
-                              widget.onOpenChat({
-                                ...item,
-                                'uid': uid,
-                                'peerUid': uid,
-                                'name': name,
-                                'peerName': name,
-                                'pin': pin,
-                                'peerPin': pin,
-                                'photoBase64': photoRaw,
-                                'peerPhotoBase64': photoRaw,
-                              });
-                            }
-                          },
-                        );
-                      },
-                    );
-                  },
+                return <String, dynamic>{
+                  ...item,
+                  'uid': uid,
+                  'peerUid': uid,
+                  'name': name,
+                  'peerName': name,
+                  'pin': pin,
+                  'peerPin': pin,
+                  'photoBase64': photo,
+                  'peerPhotoBase64': photo,
+                };
+              }).where((row) {
+                if (_query.isEmpty) return true;
+                final name = (row['name'] ?? '').toString().toLowerCase();
+                final pin = (row['pin'] ?? '').toString().toLowerCase();
+                return name.contains(_query) || pin.contains(_query);
+              }).toList();
+
+              if (enriched.isEmpty) {
+                return ListView(
+                  physics: const ClampingScrollPhysics(),
+                  children: const [
+                    SizedBox(height: 180),
+                    Center(child: Text('Belum ada percakapan.')),
+                  ],
                 );
-              },
-            ),
+              }
+
+              return ListView.separated(
+                physics: const ClampingScrollPhysics(),
+                itemCount: enriched.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (context, index) {
+                  final row = enriched[index];
+                  final uid = (row['uid'] ?? '').toString();
+                  final name = (row['name'] ?? 'Pengguna').toString();
+                  final pin = (row['pin'] ?? '').toString();
+                  final photoRaw = (row['photoBase64'] ?? '').toString();
+                  final lastMsg = (row['lastMessage'] ?? '').toString();
+                  final isSelected = _selectedUids.contains(uid);
+                  final photoBytes = _tryDecodeBase64(photoRaw);
+                  final initial = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : 'T';
+
+                  return ListTile(
+                    selected: isSelected,
+                    selectedTileColor: const Color(0xFF0098DA).withOpacity(0.14),
+                    leading: CircleAvatar(
+                      backgroundColor: const Color(0xFF0098DA),
+                      backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
+                      child: photoBytes == null
+                          ? Text(
+                              initial,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                            )
+                          : null,
+                    ),
+                    title: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    subtitle: Text(
+                      lastMsg.isNotEmpty ? lastMsg : 'PIN: $pin',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: isSelected
+                        ? const Icon(Icons.check_circle, color: Color(0xFF0098DA))
+                        : null,
+                    onLongPress: () => _toggleSelection(uid),
+                    onTap: () {
+                      if (_selectionMode) {
+                        _toggleSelection(uid);
+                      } else {
+                        widget.onOpenChat(row);
+                      }
+                    },
+                  );
+                },
+              );
+            },
           ),
         ),
       ],
