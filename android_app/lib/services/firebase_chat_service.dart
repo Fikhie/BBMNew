@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -418,7 +419,11 @@ class FirebaseChatService {
         'isPending': false,
         'addedAt': ServerValue.timestamp,
       },
-      'contacts/$cleanReqUid/$currentUid': {
+      'contact_requests/$currentUid/$cleanReqUid': null,
+    });
+
+    try {
+      await _db.ref('contacts/$cleanReqUid/$currentUid').set({
         'uid': currentUid,
         'pin': myPin,
         'name': myName,
@@ -428,9 +433,8 @@ class FirebaseChatService {
         'status': 'accepted',
         'isPending': false,
         'addedAt': ServerValue.timestamp,
-      },
-      'contact_requests/$currentUid/$cleanReqUid': null,
-    });
+      });
+    } catch (_) {}
   }
 
   Future<void> updateProfilePhoto(String photoBase64) async {
@@ -669,25 +673,77 @@ class FirebaseChatService {
     }
   }
 
+  String _messagesPrefKey(String chatId) => 'tau_local_messages_v1_$chatId';
+
+  Future<List<Map<String, dynamic>>> _readCachedMessages(String chatId) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_messagesPrefKey(chatId));
+      if (raw == null || raw.trim().isEmpty) return <Map<String, dynamic>>[];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <Map<String, dynamic>>[];
+      return decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<void> _writeCachedMessages(String chatId, List<Map<String, dynamic>> list) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final trimmed = list.length > 200 ? list.sublist(list.length - 200) : list;
+      await prefs.setString(_messagesPrefKey(chatId), jsonEncode(trimmed));
+    } catch (_) {}
+  }
+
   Stream<List<Map<String, dynamic>>> streamMessages(String peerUid) {
-    if (currentUid.isEmpty) return const Stream.empty();
-    final chatId = buildChatId(currentUid, peerUid);
-    return _chatsRef.child(chatId).child('messages').onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = <Map<String, dynamic>>[];
-      for (final e in raw.entries) {
-        if (e.value is! Map) continue;
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        list.add(item);
+    final cleanPeer = peerUid.trim();
+    if (currentUid.isEmpty || cleanPeer.isEmpty) return const Stream.empty();
+    final chatId = buildChatId(currentUid, cleanPeer);
+
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      final cached = await _readCachedMessages(chatId);
+      if (cached.isNotEmpty && !controller.isClosed) {
+        controller.add(cached);
       }
-      list.sort((a, b) {
-        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
-        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
-        return ta.compareTo(tb);
-      });
-      return list;
+
+      final sub = _chatsRef.child(chatId).child('messages').onValue.listen(
+        (event) async {
+          if (!event.snapshot.exists || event.snapshot.value == null) {
+            final fallback = await _readCachedMessages(chatId);
+            if (!controller.isClosed) controller.add(fallback);
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final list = <Map<String, dynamic>>[];
+          for (final e in raw.entries) {
+            if (e.value is! Map) continue;
+            final item = Map<String, dynamic>.from(e.value as Map);
+            item['id'] = e.key.toString();
+            list.add(item);
+          }
+          list.sort((a, b) {
+            final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+            final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+            return ta.compareTo(tb);
+          });
+          await _writeCachedMessages(chatId, list);
+          if (!controller.isClosed) controller.add(list);
+        },
+        onError: (err) async {
+          final fallback = await _readCachedMessages(chatId);
+          if (fallback.isNotEmpty && !controller.isClosed) {
+            controller.add(fallback);
+          } else if (!controller.isClosed) {
+            controller.addError(err);
+          }
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
     });
   }
 
