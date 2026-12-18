@@ -29,6 +29,8 @@ class _CallScreenState extends State<CallScreen> {
   String _statusText = 'Menghubungkan panggilan...';
   bool _muted = false;
   bool _speakerOn = true;
+  bool _connected = false;
+  bool _logRecorded = false;
   int _seconds = 0;
   Timer? _timer;
   StreamSubscription? _callSub;
@@ -37,6 +39,19 @@ class _CallScreenState extends State<CallScreen> {
   void initState() {
     super.initState();
     _initCall();
+  }
+
+  Future<void> _recordCallOnce(String direction) async {
+    if (_logRecorded) return;
+    _logRecorded = true;
+    try {
+      await _chatService.recordCallLog(
+        peerUid: widget.peerUid,
+        callType: widget.isVideo ? 'video' : 'audio',
+        direction: direction,
+        durationSec: _seconds,
+      );
+    } catch (_) {}
   }
 
   Future<void> _initCall() async {
@@ -52,11 +67,12 @@ class _CallScreenState extends State<CallScreen> {
         _statusText = widget.isVideo ? 'Memanggil Video...' : 'Memanggil Suara...';
       });
 
-      _callSub = _chatService.callRef(id).onValue.listen((event) {
+      _callSub = _chatService.callRef(id).onValue.listen((event) async {
         if (!mounted || !event.snapshot.exists || event.snapshot.value == null) return;
         final data = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
         final st = (data['status'] ?? '').toString();
         if (st == 'accepted') {
+          _connected = true;
           if (_timer == null) {
             _timer = Timer.periodic(const Duration(seconds: 1), (_) {
               if (mounted) setState(() => _seconds++);
@@ -64,6 +80,8 @@ class _CallScreenState extends State<CallScreen> {
           }
           setState(() => _statusText = 'Terhubung');
         } else if (st == 'rejected' || st == 'ended') {
+          await _recordCallOnce(_connected ? 'outgoing' : 'missed');
+          if (!mounted) return;
           setState(() => _statusText = 'Panggilan berakhir');
           Future.delayed(const Duration(milliseconds: 600), () {
             if (mounted && Navigator.canPop(context)) Navigator.pop(context);
@@ -85,6 +103,7 @@ class _CallScreenState extends State<CallScreen> {
   Future<void> _hangup() async {
     _timer?.cancel();
     await _soundService.stopCallRingtone();
+    await _recordCallOnce(_connected ? 'outgoing' : 'missed');
     if (_callId.isNotEmpty) {
       try {
         await _chatService.updateCallStatus(_callId, 'ended');
