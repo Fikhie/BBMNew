@@ -2,10 +2,12 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'local_store_service.dart';
 
 class FirebaseChatService {
   final FirebaseDatabase _db = FirebaseDatabase.instance;
   final FirebaseAuth _auth = FirebaseAuth.instance;
+  final LocalStoreService _local = LocalStoreService.instance;
 
   static const String serverNoticeOwnerUid = '';
   static const String serverNoticeOwnerEmail = '';
@@ -134,6 +136,8 @@ class FirebaseChatService {
         return data;
       }
     } catch (_) {}
+    final localMe = await _local.findContact(uid: currentUid);
+    if (localMe != null) return localMe;
     final user = _auth.currentUser;
     if (user == null) return null;
     return {
@@ -149,7 +153,8 @@ class FirebaseChatService {
     final cleanPin = _normalizePin(pin);
     if (cleanPin.isEmpty) return null;
 
-    // 1. Coba lewat /pin_index/<PIN> -> /users/<uid> (aman untuk Rules ketat)
+    final localContact = await _local.findContact(pin: cleanPin);
+
     try {
       final idxSnap = await _pinIndexRef.child(cleanPin).get();
       if (idxSnap.exists && idxSnap.value != null) {
@@ -159,20 +164,29 @@ class FirebaseChatService {
           if (userSnap.exists && userSnap.value is Map) {
             final data = Map<String, dynamic>.from(userSnap.value as Map);
             data['uid'] = uid;
+            await _local.upsertContacts([data]);
             return data;
           }
         }
       }
     } catch (_) {}
 
-    // 2. Fallback query langsung /users (butuh .indexOn: "pin" & izin baca /users)
-    final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
-    if (!snap.exists || snap.value == null) return null;
-    final raw = Map<dynamic, dynamic>.from(snap.value as Map);
-    final firstEntry = raw.entries.first;
-    final data = Map<String, dynamic>.from(firstEntry.value as Map);
-    data['uid'] = firstEntry.key.toString();
-    return data;
+    try {
+      final snap = await _usersRef.orderByChild('pin').equalTo(cleanPin).get();
+      if (snap.exists && snap.value != null) {
+        final raw = Map<dynamic, dynamic>.from(snap.value as Map);
+        final firstEntry = raw.entries.first;
+        final data = Map<String, dynamic>.from(firstEntry.value as Map);
+        data['uid'] = firstEntry.key.toString();
+        await _local.upsertContacts([data]);
+        return data;
+      }
+    } catch (_) {
+      if (localContact != null) return localContact;
+      rethrow;
+    }
+
+    return localContact;
   }
 
   Future<String> addContactByPin(String pin) async {
@@ -223,16 +237,22 @@ class FirebaseChatService {
       await syncPinIndex(myPin, currentUid);
     }
 
+    final contactPayload = <String, dynamic>{
+      'uid': targetUid,
+      'pin': targetPin,
+      'name': targetName,
+      'statusMessage': targetStatusMsg,
+      'photoBase64': targetPhoto,
+      'friendStatus': 'pending',
+      'status': 'pending',
+      'isPending': true,
+      'addedAt': DateTime.now().millisecondsSinceEpoch,
+    };
+    await _local.upsertContacts([contactPayload]);
+
     await _db.ref().update({
       'contacts/$currentUid/$targetUid': {
-        'uid': targetUid,
-        'pin': targetPin,
-        'name': targetName,
-        'statusMessage': targetStatusMsg,
-        'photoBase64': targetPhoto,
-        'friendStatus': 'pending',
-        'status': 'pending',
-        'isPending': true,
+        ...contactPayload,
         'addedAt': ServerValue.timestamp,
       },
       'contact_requests/$targetUid/$currentUid': {
@@ -300,6 +320,20 @@ class FirebaseChatService {
       final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
       final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
 
+      await _local.upsertContacts([
+        {
+          'uid': cleanReqUid,
+          'pin': reqPin,
+          'name': reqName,
+          'statusMessage': reqStatusMsg,
+          'photoBase64': reqPhoto,
+          'friendStatus': 'pending',
+          'status': 'pending',
+          'isPending': true,
+          'isSkipped': true,
+        },
+      ]);
+
       await _db.ref().update({
         'contact_requests/$currentUid/$cleanReqUid': null,
         'contacts/$currentUid/$cleanReqUid': {
@@ -340,6 +374,7 @@ class FirebaseChatService {
     }
 
     if (!accept) {
+      await _local.removeContact(cleanReqUid);
       await _db.ref().update({
         'contact_requests/$currentUid/$cleanReqUid': null,
         'contacts/$cleanReqUid/$currentUid': null,
@@ -357,6 +392,19 @@ class FirebaseChatService {
     final reqName = (reqData['requesterName'] ?? 'Pengguna tau').toString();
     final reqStatusMsg = (reqData['requesterStatusMessage'] ?? 'Tersedia di tau').toString();
     final reqPhoto = (reqData['requesterPhotoBase64'] ?? '').toString();
+
+    await _local.upsertContacts([
+      {
+        'uid': cleanReqUid,
+        'pin': reqPin,
+        'name': reqName,
+        'statusMessage': reqStatusMsg,
+        'photoBase64': reqPhoto,
+        'friendStatus': 'accepted',
+        'status': 'accepted',
+        'isPending': false,
+      },
+    ]);
 
     await _db.ref().update({
       'contacts/$currentUid/$cleanReqUid': {
@@ -387,6 +435,9 @@ class FirebaseChatService {
 
   Future<void> updateProfilePhoto(String photoBase64) async {
     if (currentUid.isEmpty) return;
+    await _local.upsertContacts([
+      {'uid': currentUid, 'photoBase64': photoBase64},
+    ]);
     await _usersRef.child(currentUid).update({
       'photoBase64': photoBase64,
     });
@@ -394,21 +445,47 @@ class FirebaseChatService {
 
   Stream<List<Map<String, dynamic>>> streamContacts() {
     if (currentUid.isEmpty) return const Stream.empty();
-    return _contactsRef.onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      return raw.entries.where((e) => e.value is Map).map<Map<String, dynamic>>((e) {
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['uid'] = e.key.toString();
-        final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
-            .toString()
-            .trim()
-            .toLowerCase();
-        final isPending = rawFriendStatus == 'pending' || item['isPending'] == true;
-        item['friendStatus'] = isPending ? 'pending' : 'accepted';
-        item['isPending'] = isPending;
-        return item;
-      }).toList();
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      final cached = await _local.getContacts();
+      if (cached.isNotEmpty && !controller.isClosed) {
+        controller.add(cached);
+      }
+
+      final sub = _contactsRef.onValue.listen(
+        (event) async {
+          if (!event.snapshot.exists || event.snapshot.value == null) {
+            final fallback = await _local.getContacts();
+            if (!controller.isClosed) controller.add(fallback);
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final list = raw.entries.where((e) => e.value is Map).map<Map<String, dynamic>>((e) {
+            final item = Map<String, dynamic>.from(e.value as Map);
+            item['uid'] = e.key.toString();
+            final rawFriendStatus = (item['friendStatus'] ?? item['status'] ?? 'accepted')
+                .toString()
+                .trim()
+                .toLowerCase();
+            final isPending = rawFriendStatus == 'pending' || item['isPending'] == true;
+            item['friendStatus'] = isPending ? 'pending' : 'accepted';
+            item['isPending'] = isPending;
+            return item;
+          }).toList();
+          await _local.upsertContacts(list);
+          final resolved = await _local.getContacts();
+          if (!controller.isClosed) controller.add(resolved);
+        },
+        onError: (err) async {
+          final fallback = await _local.getContacts();
+          if (fallback.isNotEmpty && !controller.isClosed) {
+            controller.add(fallback);
+          } else if (!controller.isClosed) {
+            controller.addError(err);
+          }
+        },
+      );
+
+      controller.onCancel = () => sub.cancel();
     });
   }
 
@@ -418,21 +495,27 @@ class FirebaseChatService {
       Set<String> hiddenPeers = await getHiddenChatPeers();
       List<Map<String, dynamic>> latestContacts = const <Map<String, dynamic>>[];
 
-      void emitFiltered() {
+      Future<void> emitFiltered() async {
         if (controller.isClosed) return;
-        final filtered = latestContacts.where((c) {
+        hiddenPeers = await getHiddenChatPeers();
+        final resolved = await _local.getChatsResolved();
+        final source = latestContacts.isNotEmpty ? latestContacts : resolved;
+        final filtered = source.where((c) {
           final uid = (c['uid'] ?? '').toString().trim();
           return uid.isNotEmpty && !hiddenPeers.contains(uid);
         }).toList();
         controller.add(filtered);
       }
 
+      await emitFiltered();
+
+      final localSub = _local.changes.listen((_) => emitFiltered());
+
       final sub = _contactsRef.onValue.listen(
         (event) async {
-          hiddenPeers = await getHiddenChatPeers();
           if (!event.snapshot.exists || event.snapshot.value == null || event.snapshot.value is! Map) {
             latestContacts = const <Map<String, dynamic>>[];
-            emitFiltered();
+            await emitFiltered();
             return;
           }
           final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
@@ -448,14 +531,17 @@ class FirebaseChatService {
             item['isPending'] = isPending;
             return item;
           }).toList();
-          emitFiltered();
+          await _local.upsertContacts(latestContacts);
+          await _local.saveChats(latestContacts);
+          await emitFiltered();
         },
-        onError: (err) {
-          if (!controller.isClosed) controller.addError(err);
-        },
+        onError: (_) => emitFiltered(),
       );
 
-      controller.onCancel = () => sub.cancel();
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
     });
   }
 
@@ -544,7 +630,7 @@ class FirebaseChatService {
         ? 'PING!!!'
         : (isVoice ? 'Pesan suara (${audioDurationSec ?? 1}s)' : text.trim());
 
-    await msgRef.set({
+    final payload = <String, dynamic>{
       'senderUid': currentUid,
       'receiverUid': peerUid,
       'type': resolvedType,
@@ -556,13 +642,31 @@ class FirebaseChatService {
       'isPing': isPing,
       'status': 'D',
       'timestamp': ServerValue.timestamp,
-    });
-    await _chatsRef.child(chatId).child('meta').set({
-      'lastMessage': bodyText,
-      'lastSenderUid': currentUid,
-      'lastStatus': 'D',
-      'updatedAt': ServerValue.timestamp,
-    });
+    };
+
+    try {
+      await msgRef.set(payload);
+      await _chatsRef.child(chatId).child('meta').set({
+        'lastMessage': bodyText,
+        'lastSenderUid': currentUid,
+        'lastStatus': 'D',
+        'updatedAt': ServerValue.timestamp,
+      });
+    } catch (_) {
+      await _local.enqueuePendingOp({
+        'type': 'send_message',
+        'payload': {
+          'peerUid': peerUid,
+          'text': text,
+          'isPing': isPing,
+          'audioBase64': audioBase64,
+          'audioDurationSec': audioDurationSec,
+          'mediaType': mediaType,
+          'mediaBase64': mediaBase64,
+          'mediaName': mediaName,
+        },
+      });
+    }
   }
 
   Stream<List<Map<String, dynamic>>> streamMessages(String peerUid) {
@@ -706,17 +810,44 @@ class FirebaseChatService {
   }
 
   Stream<List<Map<String, dynamic>>> streamGroups() {
-    return _groupsRef.onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = <Map<String, dynamic>>[];
-      for (final e in raw.entries) {
-        if (e.value is! Map) continue;
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        list.add(item);
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      final cached = await _local.getGroupsResolved();
+      if (cached.isNotEmpty && !controller.isClosed) {
+        controller.add(cached);
       }
-      return list;
+
+      final localSub = _local.changes.listen((_) async {
+        if (!controller.isClosed) {
+          controller.add(await _local.getGroupsResolved());
+        }
+      });
+
+      final sub = _groupsRef.onValue.listen(
+        (event) async {
+          if (!event.snapshot.exists || event.snapshot.value == null) {
+            if (!controller.isClosed) controller.add(await _local.getGroupsResolved());
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final list = <Map<String, dynamic>>[];
+          for (final e in raw.entries) {
+            if (e.value is! Map) continue;
+            final item = Map<String, dynamic>.from(e.value as Map);
+            item['id'] = e.key.toString();
+            list.add(item);
+          }
+          await _local.saveGroups(list);
+          if (!controller.isClosed) controller.add(await _local.getGroupsResolved());
+        },
+        onError: (_) async {
+          if (!controller.isClosed) controller.add(await _local.getGroupsResolved());
+        },
+      );
+
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
     });
   }
 
@@ -927,7 +1058,8 @@ class FirebaseChatService {
     final rawId = (statusData['id'] ?? '').toString().trim();
     final stRef = rawId.isNotEmpty ? _statusesRef.child(rawId) : _statusesRef.push();
 
-    await stRef.set({
+    final payload = <String, dynamic>{
+      'id': stRef.key,
       'uid': currentUid,
       'authorUid': currentUid,
       'authorName': authorName,
@@ -939,12 +1071,24 @@ class FirebaseChatService {
       'mediaBase64': mediaBase64,
       'mediaName': mediaName,
       'mood': (statusData['mood'] ?? 'Online').toString(),
-      'timestamp': ServerValue.timestamp,
-    });
+      'timestamp': DateTime.now().millisecondsSinceEpoch,
+    };
 
-    if (text.isNotEmpty) {
-      await _usersRef.child(currentUid).update({
-        'statusMessage': text,
+    try {
+      await stRef.set({
+        ...payload,
+        'timestamp': ServerValue.timestamp,
+      });
+      if (text.isNotEmpty) {
+        await _usersRef.child(currentUid).update({
+          'statusMessage': text,
+        });
+      }
+    } catch (_) {
+      await _local.saveStatuses([payload]);
+      await _local.enqueuePendingOp({
+        'type': 'create_status',
+        'payload': payload,
       });
     }
   }
@@ -1059,81 +1203,107 @@ class FirebaseChatService {
       throw Exception('Sesi login tidak aktif.');
     }
 
-    final snap = await _statusesRef.child(cleanId).get();
-    if (!snap.exists || snap.value == null) return;
-
-    if (snap.value is Map) {
-      final map = Map<dynamic, dynamic>.from(snap.value as Map);
-      final ownerUid = (map['uid'] ?? map['authorUid'] ?? '').toString().trim();
-      if (ownerUid.isNotEmpty && ownerUid != currentUid) {
-        throw Exception('Anda hanya dapat menghapus status milik sendiri.');
+    try {
+      final snap = await _statusesRef.child(cleanId).get();
+      if (snap.exists && snap.value is Map) {
+        final map = Map<dynamic, dynamic>.from(snap.value as Map);
+        final ownerUid = (map['uid'] ?? map['authorUid'] ?? '').toString().trim();
+        if (ownerUid.isNotEmpty && ownerUid != currentUid) {
+          throw Exception('Anda hanya dapat menghapus status milik sendiri.');
+        }
       }
+      await _statusesRef.child(cleanId).remove();
+    } catch (_) {
+      await _local.enqueuePendingOp({
+        'type': 'delete_status',
+        'payload': {'statusId': cleanId},
+      });
     }
-
-    await _statusesRef.child(cleanId).remove();
   }
 
   Stream<List<Map<String, dynamic>>> streamStatuses() {
-    return _statusesRef.onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value == null) return <Map<String, dynamic>>[];
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = <Map<String, dynamic>>[];
-      for (final e in raw.entries) {
-        if (e.value is! Map) continue;
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-
-        final likesRaw = item['likes'];
-        final likesList = <String>[];
-        if (likesRaw is Map) {
-          for (final lEntry in likesRaw.entries) {
-            if (lEntry.value == true) {
-              likesList.add(lEntry.key.toString());
-            }
-          }
-        } else if (likesRaw is List) {
-          for (final lVal in likesRaw) {
-            if (lVal != null && lVal.toString().trim().isNotEmpty) {
-              likesList.add(lVal.toString().trim());
-            }
-          }
-        }
-        item['likes'] = likesList;
-
-        final commentsRaw = item['comments'];
-        final commentsList = <Map<String, dynamic>>[];
-        if (commentsRaw is Map) {
-          for (final cEntry in commentsRaw.entries) {
-            if (cEntry.value is Map) {
-              final cMap = Map<String, dynamic>.from(cEntry.value as Map);
-              cMap['id'] = cEntry.key.toString();
-              commentsList.add(cMap);
-            }
-          }
-        } else if (commentsRaw is List) {
-          for (final cVal in commentsRaw) {
-            if (cVal is Map) {
-              commentsList.add(Map<String, dynamic>.from(cVal));
-            }
-          }
-        }
-        item['comments'] = commentsList;
-
-        if ((item['text'] ?? '').toString().trim().isEmpty && (item['content'] ?? '').toString().trim().isNotEmpty) {
-          item['text'] = item['content'].toString();
-        }
-        if ((item['createdAtMs'] == null) && item['timestamp'] != null) {
-          item['createdAtMs'] = item['timestamp'];
-        }
-
-        list.add(item);
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      final cached = await _local.getStatusesResolved();
+      if (cached.isNotEmpty && !controller.isClosed) {
+        controller.add(cached);
       }
-      list.sort((a, b) {
-        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
-        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
-        return tb.compareTo(ta);
+
+      final localSub = _local.changes.listen((_) async {
+        if (!controller.isClosed) {
+          controller.add(await _local.getStatusesResolved());
+        }
       });
-      return list;
+
+      final sub = _statusesRef.onValue.listen(
+        (event) async {
+          if (!event.snapshot.exists || event.snapshot.value == null) {
+            if (!controller.isClosed) controller.add(await _local.getStatusesResolved());
+            return;
+          }
+          final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+          final list = <Map<String, dynamic>>[];
+          for (final e in raw.entries) {
+            if (e.value is! Map) continue;
+            final item = Map<String, dynamic>.from(e.value as Map);
+            item['id'] = e.key.toString();
+
+            final likesRaw = item['likes'];
+            final likesList = <String>[];
+            if (likesRaw is Map) {
+              for (final lEntry in likesRaw.entries) {
+                if (lEntry.value == true) {
+                  likesList.add(lEntry.key.toString());
+                }
+              }
+            } else if (likesRaw is List) {
+              for (final lVal in likesRaw) {
+                if (lVal != null && lVal.toString().trim().isNotEmpty) {
+                  likesList.add(lVal.toString().trim());
+                }
+              }
+            }
+            item['likes'] = likesList;
+
+            final commentsRaw = item['comments'];
+            final commentsList = <Map<String, dynamic>>[];
+            if (commentsRaw is Map) {
+              for (final cEntry in commentsRaw.entries) {
+                if (cEntry.value is Map) {
+                  final cMap = Map<String, dynamic>.from(cEntry.value as Map);
+                  cMap['id'] = cEntry.key.toString();
+                  commentsList.add(cMap);
+                }
+              }
+            } else if (commentsRaw is List) {
+              for (final cVal in commentsRaw) {
+                if (cVal is Map) {
+                  commentsList.add(Map<String, dynamic>.from(cVal));
+                }
+              }
+            }
+            item['comments'] = commentsList;
+
+            if ((item['text'] ?? '').toString().trim().isEmpty && (item['content'] ?? '').toString().trim().isNotEmpty) {
+              item['text'] = item['content'].toString();
+            }
+            if ((item['createdAtMs'] == null) && item['timestamp'] != null) {
+              item['createdAtMs'] = item['timestamp'];
+            }
+
+            list.add(item);
+          }
+          await _local.saveStatuses(list);
+          if (!controller.isClosed) controller.add(await _local.getStatusesResolved());
+        },
+        onError: (_) async {
+          if (!controller.isClosed) controller.add(await _local.getStatusesResolved());
+        },
+      );
+
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
     });
   }
 
@@ -1182,6 +1352,9 @@ class FirebaseChatService {
     try {
       await _auth.currentUser?.updateDisplayName(cleanName);
     } catch (_) {}
+    await _local.upsertContacts([
+      {'uid': currentUid, 'name': cleanName},
+    ]);
     await _usersRef.child(currentUid).update({
       'name': cleanName,
       'updatedAt': ServerValue.timestamp,
@@ -1196,6 +1369,7 @@ class FirebaseChatService {
     if (cleanUid.isEmpty) {
       throw Exception('UID kontak tidak valid.');
     }
+    await _local.removeContact(cleanUid);
     await _contactsRef.child(cleanUid).remove();
     await unhideChatPeer(cleanUid);
   }

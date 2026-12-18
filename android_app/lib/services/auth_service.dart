@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'local_store_service.dart';
 
 class AuthService {
   static const String _keyName = 'tau_user_name';
@@ -10,6 +11,7 @@ class AuthService {
 
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseDatabase _db = FirebaseDatabase.instance;
+  final LocalStoreService _local = LocalStoreService.instance;
 
   User? get currentUser => _auth.currentUser;
 
@@ -88,6 +90,17 @@ class AuthService {
       final pin = _generatePinFromUid(user.uid);
       const defaultStatus = 'Aktif di tau';
 
+      await _local.upsertContacts([
+        {
+          'uid': user.uid,
+          'name': cleanName,
+          'email': cleanEmail,
+          'pin': pin,
+          'statusMessage': defaultStatus,
+          'photoBase64': '',
+        },
+      ]);
+
       await _db.ref('users/${user.uid}').set({
         'uid': user.uid,
         'name': cleanName,
@@ -134,7 +147,6 @@ class AuthService {
       final user = cred.user;
       if (user == null) return 'Login gagal.';
 
-      final snap = await _db.ref('users/${user.uid}').get();
       String pin = _generatePinFromUid(user.uid);
       String name = (user.displayName ?? '').trim().isNotEmpty
           ? user.displayName!.trim()
@@ -142,33 +154,54 @@ class AuthService {
       String statusMsg = 'Aktif di tau';
       String photoBase64 = '';
 
-      if (snap.exists && snap.value is Map) {
-        final data = Map<dynamic, dynamic>.from(snap.value as Map);
-        final normalizedExistingPin = _normalizePin((data['pin'] ?? '').toString());
-        if (normalizedExistingPin.isNotEmpty) {
-          pin = normalizedExistingPin;
+      try {
+        final snap = await _db.ref('users/${user.uid}').get();
+        if (snap.exists && snap.value is Map) {
+          final data = Map<dynamic, dynamic>.from(snap.value as Map);
+          final normalizedExistingPin = _normalizePin((data['pin'] ?? '').toString());
+          if (normalizedExistingPin.isNotEmpty) {
+            pin = normalizedExistingPin;
+          }
+          if ((data['name'] ?? '').toString().trim().isNotEmpty) {
+            name = data['name'].toString().trim();
+          }
+          if ((data['statusMessage'] ?? '').toString().trim().isNotEmpty) {
+            statusMsg = data['statusMessage'].toString().trim();
+          }
+          photoBase64 = (data['photoBase64'] ?? '').toString();
         }
-        if ((data['name'] ?? '').toString().trim().isNotEmpty) {
-          name = data['name'].toString().trim();
+
+        await _db.ref('users/${user.uid}').update({
+          'uid': user.uid,
+          'name': name,
+          'email': cleanEmail,
+          'pin': pin,
+          'statusMessage': statusMsg,
+          'photoBase64': photoBase64,
+          'online': true,
+          'updatedAt': ServerValue.timestamp,
+        });
+        await syncPinIndex(pin, user.uid);
+      } catch (_) {
+        final cached = await _local.findContact(uid: user.uid);
+        if (cached != null) {
+          pin = _normalizePin((cached['pin'] ?? pin).toString());
+          name = (cached['name'] ?? name).toString();
+          statusMsg = (cached['statusMessage'] ?? statusMsg).toString();
+          photoBase64 = (cached['photoBase64'] ?? photoBase64).toString();
         }
-        if ((data['statusMessage'] ?? '').toString().trim().isNotEmpty) {
-          statusMsg = data['statusMessage'].toString().trim();
-        }
-        photoBase64 = (data['photoBase64'] ?? '').toString();
       }
 
-      await _db.ref('users/${user.uid}').update({
-        'uid': user.uid,
-        'name': name,
-        'email': cleanEmail,
-        'pin': pin,
-        'statusMessage': statusMsg,
-        'photoBase64': photoBase64,
-        'online': true,
-        'updatedAt': ServerValue.timestamp,
-      });
-
-      await syncPinIndex(pin, user.uid);
+      await _local.upsertContacts([
+        {
+          'uid': user.uid,
+          'name': name,
+          'email': cleanEmail,
+          'pin': pin,
+          'statusMessage': statusMsg,
+          'photoBase64': photoBase64,
+        },
+      ]);
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyName, name);
