@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
@@ -11,20 +12,24 @@ import 'package:record/record.dart';
 import 'package:vibration/vibration.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
+import '../services/local_store_service.dart';
 import '../services/sound_service.dart';
 import 'call_screen.dart';
 import 'emoji_picker_bar.dart';
+import 'user_profile_screen.dart';
 
 class ChatScreen extends StatefulWidget {
   final String peerUid;
   final String peerName;
   final String peerPin;
+  final String? peerPhotoBase64;
 
   const ChatScreen({
     super.key,
     required this.peerUid,
     required this.peerName,
     required this.peerPin,
+    this.peerPhotoBase64,
   });
 
   @override
@@ -33,13 +38,22 @@ class ChatScreen extends StatefulWidget {
 
 class _ChatScreenState extends State<ChatScreen> {
   final FirebaseChatService _chatService = FirebaseChatService();
+  final LocalStoreService _localStore = LocalStoreService.instance;
   final SoundService _soundService = SoundService();
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final ImagePicker _picker = ImagePicker();
   int _lastCount = 0;
+  String _lastMsgId = '';
+  bool _initialScrolled = false;
   final AudioRecorder _recorder = AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
+
+  late String _resolvedPeerName;
+  late String _resolvedPeerPin;
+  String _resolvedPeerPhotoBase64 = '';
+  String _resolvedPeerMood = 'Online';
+  StreamSubscription? _contactSub;
 
   bool _isRecording = false;
   int _recordSec = 0;
@@ -55,6 +69,72 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _isDeletingMsgs = false;
 
   bool get _isSelectionMode => _selectedMsgIds.isNotEmpty;
+
+  @override
+  void initState() {
+    super.initState();
+    _resolvedPeerName = widget.peerName;
+    _resolvedPeerPin = widget.peerPin;
+    _resolvedPeerPhotoBase64 = (widget.peerPhotoBase64 ?? '').trim();
+    _syncPeerFromMasterContact();
+    _contactSub = _localStore.changes.listen((_) {
+      _syncPeerFromMasterContact();
+    });
+  }
+
+  Future<void> _syncPeerFromMasterContact() async {
+    try {
+      final contact = await _localStore.findContact(
+        uid: widget.peerUid,
+        pin: widget.peerPin,
+      );
+      if (!mounted || contact == null) return;
+      final name = (contact['name'] ?? '').toString().trim();
+      final pin = (contact['pin'] ?? '').toString().trim();
+      final photo = (contact['photoBase64'] ?? '').toString().trim();
+      final mood = (contact['statusMessage'] ?? contact['mood'] ?? 'Online').toString().trim();
+      setState(() {
+        if (name.isNotEmpty) _resolvedPeerName = name;
+        if (pin.isNotEmpty) _resolvedPeerPin = pin;
+        if (photo.isNotEmpty) _resolvedPeerPhotoBase64 = photo;
+        if (mood.isNotEmpty) _resolvedPeerMood = mood;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _refreshChat() async {
+    await _syncPeerFromMasterContact();
+    try {
+      await _chatService.unhideChatPeer(widget.peerUid);
+    } catch (_) {}
+    _scrollToBottom(animated: false);
+    if (mounted) setState(() {});
+  }
+
+  Uint8List? _tryDecodeBase64(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final cleaned = raw.contains(',') ? raw.split(',').last.trim() : raw.trim();
+      return base64Decode(cleaned);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _openPeerProfile() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => UserProfileScreen(
+          authorName: _resolvedPeerName,
+          authorPin: _resolvedPeerPin,
+          authorUid: widget.peerUid,
+          mood: _resolvedPeerMood,
+          photoBase64: _resolvedPeerPhotoBase64,
+        ),
+      ),
+    );
+  }
 
   void _toggleMsgSelection(String msgId) {
     if (msgId.trim().isEmpty || _isDeletingMsgs) return;
@@ -174,14 +254,18 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _scrollToBottom() {
+  void _scrollToBottom({bool animated = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
+      if (!_scrollCtrl.hasClients) return;
+      final target = _scrollCtrl.position.maxScrollExtent;
+      if (animated) {
         _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
+          target,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
+      } else {
+        _scrollCtrl.jumpTo(target);
       }
     });
   }
@@ -316,7 +400,7 @@ class _ChatScreenState extends State<ChatScreen> {
     await _chatService.unhideChatPeer(widget.peerUid);
     await _chatService.sendMessage(
       peerUid: widget.peerUid,
-      text: 'Kontak: ${widget.peerName} (PIN: ${widget.peerPin})',
+      text: 'Kontak: $_resolvedPeerName (PIN: $_resolvedPeerPin)',
       mediaType: 'contact',
     );
     _scrollToBottom();
@@ -341,6 +425,7 @@ class _ChatScreenState extends State<ChatScreen> {
           audioBase64: b64,
           audioDurationSec: duration,
         );
+        _scrollToBottom();
       }
       return;
     }
@@ -405,8 +490,8 @@ class _ChatScreenState extends State<ChatScreen> {
       MaterialPageRoute(
         builder: (_) => CallScreen(
           peerUid: widget.peerUid,
-          peerName: widget.peerName,
-          peerPin: widget.peerPin,
+          peerName: _resolvedPeerName,
+          peerPin: _resolvedPeerPin,
           isVideo: isVideo,
         ),
       ),
@@ -418,7 +503,7 @@ class _ChatScreenState extends State<ChatScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Hapus Chat'),
-        content: Text('Hapus seluruh percakapan dengan "${widget.peerName}"?'),
+        content: Text('Hapus seluruh percakapan dengan "$_resolvedPeerName"?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -566,6 +651,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _contactSub?.cancel();
     _recordTimer?.cancel();
     _recorder.dispose();
     _player.dispose();
@@ -580,6 +666,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final isDark = appThemeService.isDarkMode;
     final inputBarBg = isDark ? const Color(0xFF1A2028) : Colors.white;
     final actionRowBg = isDark ? const Color(0xFF141920) : const Color(0xFFF3F6F9);
+    final photoBytes = _tryDecodeBase64(_resolvedPeerPhotoBase64);
+    final initial = _resolvedPeerName.trim().isNotEmpty
+        ? _resolvedPeerName.trim()[0].toUpperCase()
+        : 'T';
 
     return Scaffold(
       appBar: _isSelectionMode
@@ -605,12 +695,44 @@ class _ChatScreenState extends State<ChatScreen> {
               ],
             )
           : AppBar(
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(widget.peerName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  Text('PIN: ${widget.peerPin}', style: const TextStyle(fontSize: 11, color: Colors.white70)),
-                ],
+              title: InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: _openPeerProfile,
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 17,
+                      backgroundColor: const Color(0xFF0098DA),
+                      backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
+                      child: photoBytes == null
+                          ? Text(
+                              initial,
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                            )
+                          : null,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _resolvedPeerName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          Text(
+                            'PIN: $_resolvedPeerPin',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, color: Colors.white70),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
               actions: [
                 IconButton(
@@ -635,179 +757,204 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: Stack(
               children: [
-                StreamBuilder<List<Map<String, dynamic>>>(
-                  stream: _chatService.streamMessages(widget.peerUid),
-                  builder: (context, snapshot) {
-                    if (snapshot.hasError) {
-                      return Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Text(
-                            'Gagal memuat pesan: ${snapshot.error}',
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      );
-                    }
-                    final msgs = snapshot.data ?? [];
-                    if (msgs.isNotEmpty) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        _handleIncomingSound(msgs, myUid);
-                        if (msgs.length != _lastCount) {
-                          _lastCount = msgs.length;
-                          _scrollToBottom();
-                        }
-                      });
-                    }
-                    if (msgs.isEmpty) {
-                      return const Center(
-                        child: Text('Mulai percakapan, kirim foto/video/file, atau buka menu Lainnya.'),
-                      );
-                    }
-                    return ListView.builder(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.all(12),
-                      itemCount: msgs.length,
-                      itemBuilder: (context, index) {
-                        final m = msgs[index];
-                        final msgId = (m['id'] ?? '').toString();
-                        final senderUid = (m['senderUid'] ?? '').toString();
-                        final isMe = senderUid == myUid;
-                        final text = (m['text'] ?? '').toString();
-                        final isPing = m['isPing'] == true;
-                        final type = (m['type'] ?? 'text').toString();
-                        final audioBase64 = (m['audioBase64'] ?? '').toString();
-                        final mediaBase64 = (m['mediaBase64'] ?? '').toString();
-                        final durationSec = (m['audioDurationSec'] ?? 0).toString();
-                        final status = (m['status'] ?? 'D').toString();
-                        final isChecked = _selectedMsgIds.contains(msgId);
-
-                        if (!isMe && status == 'D' && msgId.isNotEmpty) {
-                          _chatService.markMessageRead(widget.peerUid, msgId);
-                        }
-
-                        Widget contentWidget;
-                        if (type == 'voice') {
-                          contentWidget = InkWell(
-                            onTap: () => _playVoice(msgId, audioBase64),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill,
-                                  color: Colors.white,
+                RefreshIndicator(
+                  onRefresh: _refreshChat,
+                  child: StreamBuilder<List<Map<String, dynamic>>>(
+                    stream: _chatService.streamMessages(widget.peerUid),
+                    builder: (context, snapshot) {
+                      if (snapshot.hasError) {
+                        return ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                            SizedBox(
+                              height: MediaQuery.of(context).size.height * 0.55,
+                              child: Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Text(
+                                    'Gagal memuat pesan: ${snapshot.error}',
+                                    textAlign: TextAlign.center,
+                                  ),
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Voice (${durationSec}s)',
-                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                                ),
-                              ],
+                              ),
                             ),
-                          );
-                        } else if (type == 'photo' && mediaBase64.isNotEmpty) {
-                          try {
-                            contentWidget = Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Image.memory(
-                                    base64Decode(mediaBase64),
-                                    width: 190,
-                                    fit: BoxFit.cover,
-                                  ),
-                                ),
-                                if (text.isNotEmpty) ...[
-                                  const SizedBox(height: 4),
-                                  Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
-                                ],
-                              ],
-                            );
-                          } catch (_) {
-                            contentWidget = Text(text, style: const TextStyle(color: Colors.white));
-                          }
-                        } else {
-                          contentWidget = Text(
-                            text,
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
-                              fontSize: isPing ? 16 : 14,
-                            ),
-                          );
-                        }
-
-                        return InkWell(
-                          onLongPress: () => _toggleMsgSelection(msgId),
-                          onTap: () {
-                            if (_isSelectionMode) {
-                              _toggleMsgSelection(msgId);
-                            } else if (_showMoreMenu) {
-                              setState(() => _showMoreMenu = false);
-                            }
-                          },
-                          child: Container(
-                            color: isChecked ? const Color(0xFF0098DA).withOpacity(0.14) : Colors.transparent,
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Row(
-                              mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
-                              children: [
-                                if (_isSelectionMode && !isMe)
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: Icon(
-                                      isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                      color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
-                                      size: 20,
-                                    ),
-                                  ),
-                                Flexible(
-                                  child: Container(
-                                    margin: const EdgeInsets.only(bottom: 6),
-                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                    constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-                                    decoration: BoxDecoration(
-                                      color: isPing
-                                          ? const Color(0xFFF27624)
-                                          : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
-                                      borderRadius: BorderRadius.circular(10),
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        contentWidget,
-                                        const SizedBox(height: 4),
-                                        if (isMe)
-                                          Text(
-                                            status,
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.bold,
-                                              color: status == 'R' ? Colors.lightGreenAccent : Colors.white70,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                if (_isSelectionMode && isMe)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: Icon(
-                                      isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                      color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
-                                      size: 20,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
+                          ],
                         );
-                      },
-                    );
-                  },
+                      }
+                      final msgs = snapshot.data ?? [];
+                      if (msgs.isNotEmpty) {
+                        final newestId = (msgs.last['id'] ?? '').toString();
+                        final hasNewMsg =
+                            !_initialScrolled || msgs.length != _lastCount || (newestId.isNotEmpty && newestId != _lastMsgId);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          _handleIncomingSound(msgs, myUid);
+                          if (hasNewMsg) {
+                            _lastCount = msgs.length;
+                            _lastMsgId = newestId;
+                            _scrollToBottom(animated: _initialScrolled);
+                            _initialScrolled = true;
+                          }
+                        });
+                      }
+                      if (msgs.isEmpty) {
+                        return ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                            SizedBox(
+                              height: MediaQuery.of(context).size.height * 0.55,
+                              child: const Center(
+                                child: Text('Mulai percakapan, kirim foto/video/file, atau buka menu Lainnya.'),
+                              ),
+                            ),
+                          ],
+                        );
+                      }
+                      return ListView.builder(
+                        controller: _scrollCtrl,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.all(12),
+                        itemCount: msgs.length,
+                        itemBuilder: (context, index) {
+                          final m = msgs[index];
+                          final msgId = (m['id'] ?? '').toString();
+                          final senderUid = (m['senderUid'] ?? '').toString();
+                          final isMe = senderUid == myUid;
+                          final text = (m['text'] ?? '').toString();
+                          final isPing = m['isPing'] == true;
+                          final type = (m['type'] ?? 'text').toString();
+                          final audioBase64 = (m['audioBase64'] ?? '').toString();
+                          final mediaBase64 = (m['mediaBase64'] ?? '').toString();
+                          final durationSec = (m['audioDurationSec'] ?? 0).toString();
+                          final status = (m['status'] ?? 'D').toString();
+                          final isChecked = _selectedMsgIds.contains(msgId);
+
+                          if (!isMe && status == 'D' && msgId.isNotEmpty) {
+                            _chatService.markMessageRead(widget.peerUid, msgId);
+                          }
+
+                          Widget contentWidget;
+                          if (type == 'voice') {
+                            contentWidget = InkWell(
+                              onTap: () => _playVoice(msgId, audioBase64),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Voice (${durationSec}s)',
+                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            );
+                          } else if (type == 'photo' && mediaBase64.isNotEmpty) {
+                            try {
+                              contentWidget = Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.memory(
+                                      base64Decode(mediaBase64),
+                                      width: 190,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  ),
+                                  if (text.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                                  ],
+                                ],
+                              );
+                            } catch (_) {
+                              contentWidget = Text(text, style: const TextStyle(color: Colors.white));
+                            }
+                          } else {
+                            contentWidget = Text(
+                              text,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
+                                fontSize: isPing ? 16 : 14,
+                              ),
+                            );
+                          }
+
+                          return InkWell(
+                            onLongPress: () => _toggleMsgSelection(msgId),
+                            onTap: () {
+                              if (_isSelectionMode) {
+                                _toggleMsgSelection(msgId);
+                              } else if (_showMoreMenu) {
+                                setState(() => _showMoreMenu = false);
+                              }
+                            },
+                            child: Container(
+                              color: isChecked ? const Color(0xFF0098DA).withOpacity(0.14) : Colors.transparent,
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Row(
+                                mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+                                children: [
+                                  if (_isSelectionMode && !isMe)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: Icon(
+                                        isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                        color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
+                                        size: 20,
+                                      ),
+                                    ),
+                                  Flexible(
+                                    child: Container(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
+                                      decoration: BoxDecoration(
+                                        color: isPing
+                                            ? const Color(0xFFF27624)
+                                            : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          contentWidget,
+                                          const SizedBox(height: 4),
+                                          if (isMe)
+                                            Text(
+                                              status,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.bold,
+                                                color: status == 'R' ? Colors.lightGreenAccent : Colors.white70,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  if (_isSelectionMode && isMe)
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 6),
+                                      child: Icon(
+                                        isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                        color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
+                                        size: 20,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
                 ),
                 if (_showMoreMenu) _buildMoreMenuPopup(isDark),
               ],

@@ -11,6 +11,7 @@ for f in \
   "lib/services/tau_notification_and_timeline.dart" \
   "lib/screens/home_screen.dart" \
   "lib/screens/chat_detail_screen.dart" \
+  "lib/screens/chat_screen.dart" \
   "lib/screens/call_screen.dart" \
   "lib/widgets/chat_list_tab.dart" \
   "lib/widgets/chat_timeline_widget.dart" \
