@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
@@ -22,28 +23,45 @@ class ChatListTab extends StatefulWidget {
 class _ChatListTabState extends State<ChatListTab> {
   final TextEditingController _searchController = TextEditingController();
   final LocalStoreService _localStore = LocalStoreService.instance;
+  final DatabaseReference _usersRef = FirebaseDatabase.instance.ref('users');
+
   StreamSubscription? _contactSub;
+  StreamSubscription<DatabaseEvent>? _usersSub;
+
   String _query = '';
   bool _selectionMode = false;
   final Set<String> _selectedUids = <String>{};
-  Map<String, Map<String, dynamic>> _contactsByUid = <String, Map<String, dynamic>>{};
-  Map<String, Map<String, dynamic>> _contactsByPin = <String, Map<String, dynamic>>{};
+
+  // Master data dari profil akun (/users) + cache lokal kontak
+  Map<String, Map<String, dynamic>> _masterByUid = <String, Map<String, dynamic>>{};
+  Map<String, Map<String, dynamic>> _masterByPin = <String, Map<String, dynamic>>{};
 
   @override
   void initState() {
     super.initState();
-    _reloadMasterContacts();
-    _contactSub = _localStore.changes.listen((_) => _reloadMasterContacts());
+    _loadLocalContacts();
+    _contactSub = _localStore.changes.listen((_) => _loadLocalContacts());
+    _listenMasterProfiles();
   }
 
   @override
   void dispose() {
     _contactSub?.cancel();
+    _usersSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   String _normPin(String raw) => raw.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
+
+  String _extractName(Map<String, dynamic>? m) {
+    if (m == null) return '';
+    for (final k in const ['name', 'displayName', 'username', 'peerName']) {
+      final v = (m[k] ?? '').toString().trim();
+      if (v.isNotEmpty) return v;
+    }
+    return '';
+  }
 
   String _extractPhoto(Map<String, dynamic>? m) {
     if (m == null) return '';
@@ -54,24 +72,73 @@ class _ChatListTabState extends State<ChatListTab> {
     return '';
   }
 
-  Future<void> _reloadMasterContacts() async {
+  Future<void> _loadLocalContacts() async {
     try {
       final list = await _localStore.getContacts();
-      final byUid = <String, Map<String, dynamic>>{};
-      final byPin = <String, Map<String, dynamic>>{};
+      final byUid = Map<String, Map<String, dynamic>>.from(_masterByUid);
+      final byPin = Map<String, Map<String, dynamic>>.from(_masterByPin);
       for (final c in list) {
         final copy = Map<String, dynamic>.from(c);
         final uid = (copy['uid'] ?? copy['peerUid'] ?? '').toString().trim();
         final pin = _normPin((copy['pin'] ?? copy['peerPin'] ?? '').toString());
-        if (uid.isNotEmpty) byUid[uid] = copy;
-        if (pin.isNotEmpty) byPin[pin] = copy;
+        if (uid.isNotEmpty) byUid.putIfAbsent(uid, () => copy);
+        if (pin.isNotEmpty) byPin.putIfAbsent(pin, () => copy);
       }
       if (!mounted) return;
       setState(() {
-        _contactsByUid = byUid;
-        _contactsByPin = byPin;
+        _masterByUid = byUid;
+        _masterByPin = byPin;
       });
     } catch (_) {}
+  }
+
+  void _listenMasterProfiles() {
+    _usersSub = _usersRef.onValue.listen((event) async {
+      if (!event.snapshot.exists || event.snapshot.value is! Map) return;
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final byUid = Map<String, Map<String, dynamic>>.from(_masterByUid);
+      final byPin = Map<String, Map<String, dynamic>>.from(_masterByPin);
+      final toCache = <Map<String, dynamic>>[];
+
+      for (final entry in raw.entries) {
+        if (entry.value is! Map) continue;
+        final uid = entry.key.toString().trim();
+        final map = Map<String, dynamic>.from(entry.value as Map);
+        final name = _extractName(map);
+        final pin = (map['pin'] ?? '').toString().trim();
+        final photo = _extractPhoto(map);
+        final mood = (map['statusMessage'] ?? map['mood'] ?? 'Online').toString().trim();
+
+        final profile = <String, dynamic>{
+          'uid': uid,
+          'peerUid': uid,
+          'name': name,
+          'peerName': name,
+          'pin': pin,
+          'peerPin': pin,
+          'photoBase64': photo,
+          'peerPhotoBase64': photo,
+          'statusMessage': mood,
+          'mood': mood,
+        };
+
+        // /users/<uid> adalah sumber induk: selalu menimpa data lama
+        if (uid.isNotEmpty) byUid[uid] = profile;
+        final nPin = _normPin(pin);
+        if (nPin.isNotEmpty) byPin[nPin] = profile;
+        if (uid.isNotEmpty && name.isNotEmpty) toCache.add(profile);
+      }
+
+      if (toCache.isNotEmpty) {
+        await _localStore.upsertContacts(toCache);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _masterByUid = byUid;
+        _masterByPin = byPin;
+      });
+    });
   }
 
   Uint8List? _tryDecodeBase64(String raw) {
@@ -113,12 +180,12 @@ class _ChatListTabState extends State<ChatListTab> {
   }
 
   Map<String, dynamic>? _matchMaster(String uid, String pin) {
-    if (uid.isNotEmpty && _contactsByUid.containsKey(uid)) {
-      return _contactsByUid[uid];
+    if (uid.isNotEmpty && _masterByUid.containsKey(uid)) {
+      return _masterByUid[uid];
     }
     final norm = _normPin(pin);
-    if (norm.isNotEmpty && _contactsByPin.containsKey(norm)) {
-      return _contactsByPin[norm];
+    if (norm.isNotEmpty && _masterByPin.containsKey(norm)) {
+      return _masterByPin[norm];
     }
     return null;
   }
@@ -177,13 +244,14 @@ class _ChatListTabState extends State<ChatListTab> {
               final enriched = rawItems.map((item) {
                 final uid = (item['peerUid'] ?? item['uid'] ?? '').toString().trim();
                 final basePin = (item['peerPin'] ?? item['pin'] ?? '').toString().trim();
-                final baseName = (item['peerName'] ?? item['name'] ?? 'Pengguna').toString().trim();
+                final baseName = _extractName(item).isNotEmpty ? _extractName(item) : 'Pengguna';
                 final basePhoto = _extractPhoto(item);
 
                 final master = _matchMaster(uid, basePin);
-                final masterName = (master?['name'] ?? '').toString().trim();
+                final masterName = _extractName(master);
                 final masterPin = (master?['pin'] ?? '').toString().trim();
                 final masterPhoto = _extractPhoto(master);
+                final masterMood = (master?['statusMessage'] ?? master?['mood'] ?? '').toString().trim();
 
                 final name = masterName.isNotEmpty ? masterName : baseName;
                 final pin = masterPin.isNotEmpty ? masterPin : basePin;
@@ -199,6 +267,7 @@ class _ChatListTabState extends State<ChatListTab> {
                   'peerPin': pin,
                   'photoBase64': photo,
                   'peerPhotoBase64': photo,
+                  if (masterMood.isNotEmpty) 'statusMessage': masterMood,
                 };
               }).where((row) {
                 if (_query.isEmpty) return true;
