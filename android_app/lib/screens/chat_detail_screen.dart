@@ -5,7 +5,6 @@ import '../services/firebase_chat_service.dart';
 import '../services/tau_notification_service.dart';
 import '../widgets/chat_timeline_widget.dart';
 import '../widgets/media_preview_widget.dart';
-import 'user_profile_screen.dart';
 
 class ChatDetailScreen extends StatefulWidget {
   final FirebaseChatService chatService;
@@ -190,24 +189,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
         title: _selectionMode
             ? Text('${_selectedMsgIds.length} dipilih')
             : InkWell(
-                onTap: () {
-                  if (widget.onOpenContactProfile != null) {
-                    widget.onOpenContactProfile!(widget.contact);
-                    return;
-                  }
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => UserProfileScreen(
-                        authorName: _peerName,
-                        authorPin: _peerPin,
-                        authorUid: _peerUid,
-                        mood: (widget.contact['statusMessage'] ?? 'Online').toString(),
-                        photoBase64: (widget.contact['photoBase64'] ?? '').toString(),
-                      ),
-                    ),
-                  );
-                },
+                onTap: () => widget.onOpenContactProfile?.call(widget.contact),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
