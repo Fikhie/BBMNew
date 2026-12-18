@@ -749,4 +749,172 @@ class FirebaseChatService {
     // Hanya sembunyikan chat secara lokal; jangan hapus /chats/$chatId global agar lawan bicara tidak kehilangan riwayat
     await hideChatPeers(peerUids);
   }
+
+  Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return Stream.value(const <Map<String, dynamic>>[]);
+    return _groupMessagesRef.child(cleanId).onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value is! Map) {
+        return const <Map<String, dynamic>>[];
+      }
+      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+      final list = <Map<String, dynamic>>[];
+      for (final e in raw.entries) {
+        if (e.value is! Map) continue;
+        final item = Map<String, dynamic>.from(e.value as Map);
+        item['id'] = e.key.toString();
+        list.add(item);
+      }
+      list.sort((a, b) {
+        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+        return ta.compareTo(tb);
+      });
+      return list;
+    });
+  }
+
+  Future<void> sendGroupMessage({
+    required String groupId,
+    required String text,
+    String? senderName,
+    String? senderPin,
+    bool isPing = false,
+    String? audioBase64,
+    int? audioDurationSec,
+    String? mediaType,
+    String? mediaBase64,
+    String? mediaName,
+  }) async {
+    if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return;
+    final me = await _getCurrentUserProfile();
+    final resolvedName = (senderName ?? '').trim().isNotEmpty
+        ? senderName!.trim()
+        : (me?['name'] ?? _auth.currentUser?.displayName ?? 'Anggota').toString();
+    final resolvedPin = (senderPin ?? '').trim().isNotEmpty
+        ? _normalizePin(senderPin!)
+        : _normalizePin((me?['pin'] ?? '').toString());
+    final bodyText = isPing ? 'PING!!!' : text.trim();
+    final msgRef = _groupMessagesRef.child(cleanId).push();
+    await msgRef.set({
+      'senderUid': currentUid,
+      'senderName': resolvedName,
+      'senderPin': resolvedPin,
+      'type': isPing ? 'ping' : ((mediaType ?? '').isNotEmpty ? mediaType : 'text'),
+      'text': bodyText,
+      'audioBase64': audioBase64 ?? '',
+      'audioDurationSec': audioDurationSec ?? 0,
+      'mediaBase64': mediaBase64 ?? '',
+      'mediaName': mediaName ?? '',
+      'isPing': isPing,
+      'status': 'D',
+      'timestamp': ServerValue.timestamp,
+    });
+    await _groupsRef.child(cleanId).update({
+      'lastMessage': bodyText,
+      'lastSenderUid': currentUid,
+      'updatedAt': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> deleteContact(String uid) async {
+    final cleanUid = uid.trim();
+    if (currentUid.isEmpty || cleanUid.isEmpty) return;
+    await _local.removeContact(cleanUid);
+    await hideChatPeers([cleanUid]);
+    try {
+      await _contactsRef.child(cleanUid).remove();
+    } catch (_) {}
+  }
+
+  Stream<List<Map<String, dynamic>>> streamStatuses() => _statusesRef.onValue.map((event) {
+        if (!event.snapshot.exists || event.snapshot.value is! Map) {
+          return const <Map<String, dynamic>>[];
+        }
+        final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+        final list = <Map<String, dynamic>>[];
+        for (final e in raw.entries) {
+          if (e.value is! Map) continue;
+          final item = Map<String, dynamic>.from(e.value as Map);
+          item['id'] = e.key.toString();
+          list.add(item);
+        }
+        list.sort((a, b) {
+          final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
+          final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
+          return tb.compareTo(ta);
+        });
+        return list;
+      });
+
+  Future<void> createStatus(Map<String, dynamic> payload) async {
+    if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
+    final me = await _getCurrentUserProfile();
+    await _statusesRef.push().set({
+      'uid': currentUid,
+      'authorUid': currentUid,
+      'authorName': (payload['authorName'] ?? me?['name'] ?? 'Pengguna tau').toString(),
+      'authorPin': _normalizePin((payload['authorPin'] ?? me?['pin'] ?? '').toString()),
+      'content': (payload['content'] ?? payload['text'] ?? '').toString(),
+      'text': (payload['text'] ?? payload['content'] ?? '').toString(),
+      'mood': (payload['mood'] ?? 'Online').toString(),
+      'mediaType': (payload['mediaType'] ?? '').toString(),
+      'mediaBase64': (payload['mediaBase64'] ?? '').toString(),
+      'likes': <String, dynamic>{},
+      'comments': <String, dynamic>{},
+      'timestamp': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> deleteStatus(String statusId) async {
+    if (statusId.trim().isNotEmpty) {
+      await _statusesRef.child(statusId.trim()).remove();
+    }
+  }
+
+  Future<void> addStatusComment(String statusId, Map<String, dynamic> comment) async {
+    if (currentUid.isEmpty || statusId.trim().isNotEmpty == false) return;
+    final me = await _getCurrentUserProfile();
+    await _statusesRef.child(statusId.trim()).child('comments').push().set({
+      'uid': currentUid,
+      'authorUid': currentUid,
+      'authorName': (comment['authorName'] ?? me?['name'] ?? 'Pengguna tau').toString(),
+      'authorPin': _normalizePin((comment['authorPin'] ?? me?['pin'] ?? '').toString()),
+      'text': (comment['text'] ?? '').toString(),
+      'timestamp': ServerValue.timestamp,
+    });
+  }
+
+  Future<void> toggleStatusLike(String statusId, String userKey) async {
+    final cleanId = statusId.trim();
+    final cleanKey = userKey.trim().isEmpty ? currentUid : userKey.trim();
+    if (cleanId.isEmpty || cleanKey.isEmpty) return;
+    final ref = _statusesRef.child(cleanId).child('likes').child(cleanKey);
+    final snap = await ref.get();
+    if (snap.exists && snap.value == true) {
+      await ref.remove();
+    } else {
+      await ref.set(true);
+    }
+  }
+
+  Future<void> deleteMessages(String peerUid, Iterable<String> messageIds) async =>
+      deleteMessagesForMeOnly(peerUid, messageIds);
+
+  Future<void> deleteChat(String peerUid) async => hideChatPeers([peerUid]);
+
+  Future<void> markMessageRead(String peerUid, String messageId) async {
+    if (currentUid.isEmpty || peerUid.trim().isEmpty || messageId.trim().isEmpty) return;
+    final chatId = buildChatId(currentUid, peerUid.trim());
+    try {
+      await _chatsRef.child(chatId).child('messages').child(messageId.trim()).update({
+        'status': 'R',
+        'readAt': ServerValue.timestamp,
+      });
+      await _chatsRef.child(chatId).child('meta').update({'lastStatus': 'R'});
+    } catch (_) {}
+  }
+
 }
