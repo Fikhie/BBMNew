@@ -28,6 +28,38 @@ class AuthService {
     return buf.toString();
   }
 
+  String _normalizePin(String rawPin) {
+    return rawPin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+  }
+
+  Future<void> syncPinIndex(String pin, String uid) async {
+    final cleanPin = _normalizePin(pin);
+    final cleanUid = uid.trim();
+    if (cleanPin.isEmpty || cleanUid.isEmpty) return;
+    try {
+      await _db.ref('pin_index/$cleanPin').set(cleanUid);
+    } catch (_) {}
+  }
+
+  Future<void> syncCurrentUserPinIndex() async {
+    final user = _auth.currentUser;
+    if (user == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      String pin = _normalizePin(prefs.getString(_keyPin) ?? '');
+      if (pin.isEmpty) {
+        final snap = await _db.ref('users/${user.uid}/pin').get();
+        if (snap.exists && snap.value != null) {
+          pin = _normalizePin(snap.value.toString());
+        }
+      }
+      if (pin.isEmpty) {
+        pin = _generatePinFromUid(user.uid);
+      }
+      await syncPinIndex(pin, user.uid);
+    } catch (_) {}
+  }
+
   Future<String?> registerAccount({
     required String name,
     required String email,
@@ -66,6 +98,8 @@ class AuthService {
         'online': true,
         'updatedAt': ServerValue.timestamp,
       });
+
+      await syncPinIndex(pin, user.uid);
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyName, cleanName);
@@ -110,8 +144,9 @@ class AuthService {
 
       if (snap.exists && snap.value is Map) {
         final data = Map<dynamic, dynamic>.from(snap.value as Map);
-        if ((data['pin'] ?? '').toString().trim().isNotEmpty) {
-          pin = data['pin'].toString().trim().toUpperCase();
+        final normalizedExistingPin = _normalizePin((data['pin'] ?? '').toString());
+        if (normalizedExistingPin.isNotEmpty) {
+          pin = normalizedExistingPin;
         }
         if ((data['name'] ?? '').toString().trim().isNotEmpty) {
           name = data['name'].toString().trim();
@@ -132,6 +167,8 @@ class AuthService {
         'online': true,
         'updatedAt': ServerValue.timestamp,
       });
+
+      await syncPinIndex(pin, user.uid);
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyName, name);
