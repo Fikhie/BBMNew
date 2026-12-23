@@ -212,7 +212,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await _chatService.unhideChatPeer(widget.peerUid);
       await _chatService.sendMessage(peerUid: widget.peerUid, text: text);
-      _scrollToBottom();
+      _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
       _msgCtrl.text = text;
@@ -225,18 +225,34 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _scrollToBottom({bool animated = true}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+  bool _isNearBottom() {
+    if (!_scrollCtrl.hasClients) return true;
+    final pos = _scrollCtrl.position;
+    return (pos.maxScrollExtent - pos.pixels) <= 240;
+  }
+
+  void _scrollToBottom({bool animated = true, bool force = false}) {
+    void jumpOrAnimate() {
       if (!_scrollCtrl.hasClients) return;
       final target = _scrollCtrl.position.maxScrollExtent;
-      if (animated) {
+      if (target <= 0) return;
+      if (!animated) {
+        _scrollCtrl.jumpTo(target);
+      } else {
         _scrollCtrl.animateTo(
           target,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
-      } else {
-        _scrollCtrl.jumpTo(target);
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (force || !_initialScrolled || _isNearBottom()) {
+        jumpOrAnimate();
+        Future.delayed(const Duration(milliseconds: 90), () {
+          if (mounted) jumpOrAnimate();
+        });
       }
     });
   }
@@ -261,7 +277,7 @@ class _ChatScreenState extends State<ChatScreen> {
         mediaBase64: b64,
         mediaName: picked.name,
       );
-      _scrollToBottom();
+      _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -296,7 +312,7 @@ class _ChatScreenState extends State<ChatScreen> {
         mediaBase64: b64,
         mediaName: picked.name,
       );
-      _scrollToBottom();
+      _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -332,7 +348,7 @@ class _ChatScreenState extends State<ChatScreen> {
         mediaBase64: b64,
         mediaName: pf.name,
       );
-      _scrollToBottom();
+      _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -352,7 +368,7 @@ class _ChatScreenState extends State<ChatScreen> {
       text: 'PING!!!',
       isPing: true,
     );
-    _scrollToBottom();
+    _scrollToBottom(force: true);
   }
 
   Future<void> _sendLocationInfo() async {
@@ -363,7 +379,7 @@ class _ChatScreenState extends State<ChatScreen> {
       text: 'Lokasi: Berbagi lokasi pengguna tau',
       mediaType: 'location',
     );
-    _scrollToBottom();
+    _scrollToBottom(force: true);
   }
 
   Future<void> _sendContactInfo() async {
@@ -374,7 +390,7 @@ class _ChatScreenState extends State<ChatScreen> {
       text: 'Kontak: $_resolvedPeerName (PIN: $_resolvedPeerPin)',
       mediaType: 'contact',
     );
-    _scrollToBottom();
+    _scrollToBottom(force: true);
   }
 
   Future<void> _toggleVoiceRecord() async {
@@ -396,7 +412,7 @@ class _ChatScreenState extends State<ChatScreen> {
           audioBase64: b64,
           audioDurationSec: duration,
         );
-        _scrollToBottom();
+        _scrollToBottom(force: true);
       }
       return;
     }
@@ -758,9 +774,10 @@ class _ChatScreenState extends State<ChatScreen> {
                         WidgetsBinding.instance.addPostFrameCallback((_) {
                           _handleIncomingSound(msgs, myUid);
                           if (hasNewMsg) {
+                            final isIncoming = newestId != _lastMsgId && (msgs.last['senderUid'] ?? '').toString() != myUid;
                             _lastCount = msgs.length;
                             _lastMsgId = newestId;
-                            _scrollToBottom(animated: _initialScrolled);
+                            _scrollToBottom(animated: _initialScrolled, force: isIncoming);
                             _initialScrolled = true;
                           }
                         });

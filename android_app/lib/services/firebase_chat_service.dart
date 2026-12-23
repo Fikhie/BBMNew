@@ -704,6 +704,16 @@ class FirebaseChatService {
     });
   }
 
+  Future<void> deleteGroup(String groupId) async {
+    final cleanId = groupId.trim();
+    if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
+    if (cleanId.isEmpty) throw Exception('ID group tidak valid.');
+    await _groupsRef.child(cleanId).remove();
+    try {
+      await _groupMessagesRef.child(cleanId).remove();
+    } catch (_) {}
+  }
+
   Future<void> postStatus({required String authorName, required String authorPin, required String content, String mood = 'Online'}) async {
     if (currentUid.isEmpty) return;
     await _statusesRef.push().set({
