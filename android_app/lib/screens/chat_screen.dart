@@ -11,7 +11,6 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'package:vibration/vibration.dart';
 import '../main.dart';
-import 'package:firebase_database/firebase_database.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
 import '../services/sound_service.dart';
@@ -54,8 +53,6 @@ class _ChatScreenState extends State<ChatScreen> {
   late String _resolvedPeerPin;
   String _resolvedPeerPhotoBase64 = '';
   String _resolvedPeerMood = 'Online';
-  StreamSubscription? _contactSub;
-  StreamSubscription<DatabaseEvent>? _peerProfileSub;
 
   bool _isRecording = false;
   int _recordSec = 0;
@@ -78,59 +75,6 @@ class _ChatScreenState extends State<ChatScreen> {
     _resolvedPeerName = widget.peerName;
     _resolvedPeerPin = widget.peerPin;
     _resolvedPeerPhotoBase64 = (widget.peerPhotoBase64 ?? '').trim();
-    _syncPeerFromMasterContact();
-    _contactSub = _localStore.changes.listen((_) {
-      _syncPeerFromMasterContact();
-    });
-    _peerProfileSub = FirebaseDatabase.instance
-        .ref('users')
-        .child(widget.peerUid)
-        .onValue
-        .listen((event) async {
-      if (!event.snapshot.exists || event.snapshot.value is! Map) return;
-      final map = Map<String, dynamic>.from(event.snapshot.value as Map);
-      final name = (map['name'] ?? map['displayName'] ?? '').toString().trim();
-      final pin = (map['pin'] ?? '').toString().trim();
-      final photo = (map['photoBase64'] ?? map['avatarBase64'] ?? map['photo'] ?? '').toString().trim();
-      final mood = (map['statusMessage'] ?? map['mood'] ?? 'Online').toString().trim();
-      await _localStore.upsertContacts([
-        {
-          'uid': widget.peerUid,
-          'peerUid': widget.peerUid,
-          if (name.isNotEmpty) 'name': name,
-          if (pin.isNotEmpty) 'pin': pin,
-          if (photo.isNotEmpty) 'photoBase64': photo,
-          if (mood.isNotEmpty) 'statusMessage': mood,
-        }
-      ]);
-      if (!mounted) return;
-      setState(() {
-        if (name.isNotEmpty) _resolvedPeerName = name;
-        if (pin.isNotEmpty) _resolvedPeerPin = pin;
-        if (photo.isNotEmpty) _resolvedPeerPhotoBase64 = photo;
-        if (mood.isNotEmpty) _resolvedPeerMood = mood;
-      });
-    });
-  }
-
-  Future<void> _syncPeerFromMasterContact() async {
-    try {
-      final contact = await _localStore.findContact(
-        uid: widget.peerUid,
-        pin: widget.peerPin,
-      );
-      if (!mounted || contact == null) return;
-      final name = (contact['name'] ?? '').toString().trim();
-      final pin = (contact['pin'] ?? '').toString().trim();
-      final photo = (contact['photoBase64'] ?? '').toString().trim();
-      final mood = (contact['statusMessage'] ?? contact['mood'] ?? 'Online').toString().trim();
-      setState(() {
-        if (name.isNotEmpty) _resolvedPeerName = name;
-        if (pin.isNotEmpty) _resolvedPeerPin = pin;
-        if (photo.isNotEmpty) _resolvedPeerPhotoBase64 = photo;
-        if (mood.isNotEmpty) _resolvedPeerMood = mood;
-      });
-    } catch (_) {}
   }
 
   Uint8List? _tryDecodeBase64(String raw) {
@@ -673,8 +617,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    _contactSub?.cancel();
-    _peerProfileSub?.cancel();
     _recordTimer?.cancel();
     _recorder.dispose();
     _player.dispose();

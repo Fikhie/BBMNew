@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
@@ -23,31 +22,42 @@ class ChatListTab extends StatefulWidget {
 class _ChatListTabState extends State<ChatListTab> {
   final TextEditingController _searchController = TextEditingController();
   final LocalStoreService _localStore = LocalStoreService.instance;
-  final DatabaseReference _usersRef = FirebaseDatabase.instance.ref('users');
-
-  StreamSubscription? _contactSub;
-  StreamSubscription<DatabaseEvent>? _usersSub;
 
   String _query = '';
   bool _selectionMode = false;
   final Set<String> _selectedUids = <String>{};
 
-  // Master data dari profil akun (/users) + cache lokal kontak
   Map<String, Map<String, dynamic>> _masterByUid = <String, Map<String, dynamic>>{};
   Map<String, Map<String, dynamic>> _masterByPin = <String, Map<String, dynamic>>{};
 
   @override
   void initState() {
     super.initState();
-    _loadLocalContacts();
-    _contactSub = _localStore.changes.listen((_) => _loadLocalContacts());
-    _listenMasterProfiles();
+    _loadContactsOnce();
+  }
+
+  Future<void> _loadContactsOnce() async {
+    try {
+      final list = await _localStore.getContacts();
+      final byUid = <String, Map<String, dynamic>>{};
+      final byPin = <String, Map<String, dynamic>>{};
+      for (final c in list) {
+        final copy = Map<String, dynamic>.from(c);
+        final uid = (copy['uid'] ?? copy['peerUid'] ?? '').toString().trim();
+        final pin = _normPin((copy['pin'] ?? copy['peerPin'] ?? '').toString());
+        if (uid.isNotEmpty) byUid[uid] = copy;
+        if (pin.isNotEmpty) byPin[pin] = copy;
+      }
+      if (!mounted) return;
+      setState(() {
+        _masterByUid = byUid;
+        _masterByPin = byPin;
+      });
+    } catch (_) {}
   }
 
   @override
   void dispose() {
-    _contactSub?.cancel();
-    _usersSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -70,75 +80,6 @@ class _ChatListTabState extends State<ChatListTab> {
       if (v.isNotEmpty) return v;
     }
     return '';
-  }
-
-  Future<void> _loadLocalContacts() async {
-    try {
-      final list = await _localStore.getContacts();
-      final byUid = Map<String, Map<String, dynamic>>.from(_masterByUid);
-      final byPin = Map<String, Map<String, dynamic>>.from(_masterByPin);
-      for (final c in list) {
-        final copy = Map<String, dynamic>.from(c);
-        final uid = (copy['uid'] ?? copy['peerUid'] ?? '').toString().trim();
-        final pin = _normPin((copy['pin'] ?? copy['peerPin'] ?? '').toString());
-        if (uid.isNotEmpty) byUid.putIfAbsent(uid, () => copy);
-        if (pin.isNotEmpty) byPin.putIfAbsent(pin, () => copy);
-      }
-      if (!mounted) return;
-      setState(() {
-        _masterByUid = byUid;
-        _masterByPin = byPin;
-      });
-    } catch (_) {}
-  }
-
-  void _listenMasterProfiles() {
-    _usersSub = _usersRef.onValue.listen((event) async {
-      if (!event.snapshot.exists || event.snapshot.value is! Map) return;
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final byUid = Map<String, Map<String, dynamic>>.from(_masterByUid);
-      final byPin = Map<String, Map<String, dynamic>>.from(_masterByPin);
-      final toCache = <Map<String, dynamic>>[];
-
-      for (final entry in raw.entries) {
-        if (entry.value is! Map) continue;
-        final uid = entry.key.toString().trim();
-        final map = Map<String, dynamic>.from(entry.value as Map);
-        final name = _extractName(map);
-        final pin = (map['pin'] ?? '').toString().trim();
-        final photo = _extractPhoto(map);
-        final mood = (map['statusMessage'] ?? map['mood'] ?? 'Online').toString().trim();
-
-        final profile = <String, dynamic>{
-          'uid': uid,
-          'peerUid': uid,
-          'name': name,
-          'peerName': name,
-          'pin': pin,
-          'peerPin': pin,
-          'photoBase64': photo,
-          'peerPhotoBase64': photo,
-          'statusMessage': mood,
-          'mood': mood,
-        };
-
-        // /users/<uid> adalah sumber induk: selalu menimpa data lama
-        if (uid.isNotEmpty) byUid[uid] = profile;
-        final nPin = _normPin(pin);
-        if (nPin.isNotEmpty) byPin[nPin] = profile;
-        if (uid.isNotEmpty && name.isNotEmpty) toCache.add(profile);
-      }
-
-      if (toCache.isNotEmpty) {
-        await _localStore.upsertContacts(toCache);
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _masterByUid = byUid;
-        _masterByPin = byPin;
-      });
-    });
   }
 
   Uint8List? _tryDecodeBase64(String raw) {
