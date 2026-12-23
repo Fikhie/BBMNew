@@ -177,6 +177,11 @@ class _ChatScreenState extends State<ChatScreen> {
       final uniqueKey = '${widget.peerUid}:$msgId';
       if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
       final isPing = m['isPing'] == true;
+      if (isPing) {
+        Vibration.hasVibrator().then((v) {
+          if (v == true) Vibration.vibrate(duration: 350);
+        });
+      }
       _soundService.playChatNotification(isPing: isPing);
     }
   }
@@ -722,7 +727,8 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: Stack(
               children: [
-                StreamBuilder<List<Map<String, dynamic>>>(
+                Positioned.fill(
+                  child: StreamBuilder<List<Map<String, dynamic>>>(
                     stream: _chatService.streamMessages(widget.peerUid),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
