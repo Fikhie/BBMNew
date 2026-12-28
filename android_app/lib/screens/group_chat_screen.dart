@@ -1249,7 +1249,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                             controller: _msgCtrl,
                             textInputAction: TextInputAction.send,
                             onTap: () {
-                              if (_showEmoji || _showMoreMenu) {
+                              if (_showMoreMenu) {
                                 setState(() {
                                                               _showMoreMenu = false;
                                 });
