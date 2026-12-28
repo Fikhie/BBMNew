@@ -928,4 +928,116 @@ class FirebaseChatService {
     } catch (_) {}
   }
 
+
+  Stream<Map<String, dynamic>?> streamGroupById(String groupId) {
+    final cleanId = groupId.trim();
+    if (cleanId.isEmpty) return Stream.value(null);
+    return _groupsRef.child(cleanId).onValue.map((event) {
+      if (!event.snapshot.exists || event.snapshot.value is! Map) return null;
+      final data = Map<String, dynamic>.from(event.snapshot.value as Map);
+      data['id'] = cleanId;
+      return data;
+    });
+  }
+
+  Future<void> updateGroupInfo({
+    required String groupId,
+    String? name,
+    String? description,
+    String? photoBase64,
+  }) async {
+    final cleanId = groupId.trim();
+    if (currentUid.isEmpty || cleanId.isEmpty) return;
+    final updates = <String, dynamic>{
+      'updatedAt': ServerValue.timestamp,
+    };
+    if (name != null && name.trim().isNotEmpty) {
+      updates['name'] = name.trim();
+    }
+    if (description != null) {
+      updates['description'] = description.trim();
+    }
+    if (photoBase64 != null) {
+      updates['photoBase64'] = photoBase64;
+    }
+    await _groupsRef.child(cleanId).update(updates);
+  }
+
+  Future<void> addGroupMemberByPin({
+    required String groupId,
+    required String pin,
+  }) async {
+    final cleanId = groupId.trim();
+    if (currentUid.isEmpty || cleanId.isEmpty) throw Exception('Sesi atau ID grup tidak valid.');
+    final user = await findUserByPin(pin);
+    if (user == null) throw Exception('Pengguna dengan PIN $pin tidak ditemukan.');
+    final targetUid = (user['uid'] ?? '').toString().trim();
+    if (targetUid.isEmpty) throw Exception('UID pengguna tidak valid.');
+    await _groupsRef.child(cleanId).child('members').child(targetUid).set(true);
+    await _groupsRef.child(cleanId).update({'updatedAt': ServerValue.timestamp});
+  }
+
+
+  Future<void> addGroupMemberByUid({
+    required String groupId,
+    required String memberUid,
+  }) async {
+    final cleanId = groupId.trim();
+    final cleanUid = memberUid.trim();
+    if (currentUid.isEmpty || cleanId.isEmpty || cleanUid.isEmpty) {
+      throw Exception('Sesi atau data anggota tidak valid.');
+    }
+    await _groupsRef.child(cleanId).child('members').child(cleanUid).set(true);
+    await _groupsRef.child(cleanId).update({'updatedAt': ServerValue.timestamp});
+  }
+
+  Future<void> removeGroupMember({
+    required String groupId,
+    required String memberUid,
+  }) async {
+    final cleanId = groupId.trim();
+    final cleanUid = memberUid.trim();
+    if (currentUid.isEmpty || cleanId.isEmpty || cleanUid.isEmpty) {
+      throw Exception('Sesi atau data anggota tidak valid.');
+    }
+    await _groupsRef.child(cleanId).child('members').child(cleanUid).remove();
+    try {
+      await _groupsRef.child(cleanId).child('admins').child(cleanUid).remove();
+    } catch (_) {}
+    await _groupsRef.child(cleanId).update({'updatedAt': ServerValue.timestamp});
+  }
+
+  Future<void> setGroupMemberAdmin({
+    required String groupId,
+    required String memberUid,
+    required bool isAdmin,
+  }) async {
+    final cleanId = groupId.trim();
+    final cleanUid = memberUid.trim();
+    if (currentUid.isEmpty || cleanId.isEmpty || cleanUid.isEmpty) {
+      throw Exception('Sesi atau data anggota tidak valid.');
+    }
+    final adminRef = _groupsRef.child(cleanId).child('admins').child(cleanUid);
+    if (isAdmin) {
+      await adminRef.set(true);
+    } else {
+      await adminRef.remove();
+    }
+    await _groupsRef.child(cleanId).update({'updatedAt': ServerValue.timestamp});
+  }
+
+  Future<Map<String, dynamic>?> getUserByUid(String uid) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return null;
+    try {
+      final snap = await _usersRef.child(cleanUid).get();
+      if (snap.exists && snap.value is Map) {
+        final data = Map<String, dynamic>.from(snap.value as Map);
+        data['uid'] = cleanUid;
+        return data;
+      }
+    } catch (_) {}
+    return _local.findContact(uid: cleanUid);
+  }
+
 }

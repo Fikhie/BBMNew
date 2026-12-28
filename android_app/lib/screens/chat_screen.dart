@@ -227,21 +227,18 @@ class _ChatScreenState extends State<ChatScreen> {
 
   bool _isNearBottom() {
     if (!_scrollCtrl.hasClients) return true;
-    final pos = _scrollCtrl.position;
-    return (pos.maxScrollExtent - pos.pixels) <= 240;
+    return _scrollCtrl.position.pixels <= 240;
   }
 
   void _scrollToBottom({bool animated = true, bool force = false}) {
     void jumpOrAnimate() {
       if (!_scrollCtrl.hasClients) return;
-      final target = _scrollCtrl.position.maxScrollExtent;
-      if (target <= 0) return;
       if (!animated) {
-        _scrollCtrl.jumpTo(target);
+        _scrollCtrl.jumpTo(0.0);
       } else {
         _scrollCtrl.animateTo(
-          target,
-          duration: const Duration(milliseconds: 220),
+          0.0,
+          duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
         );
       }
@@ -250,7 +247,7 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (force || !_initialScrolled || _isNearBottom()) {
         jumpOrAnimate();
-        Future.delayed(const Duration(milliseconds: 90), () {
+        Future.delayed(const Duration(milliseconds: 60), () {
           if (mounted) jumpOrAnimate();
         });
       }
@@ -797,11 +794,12 @@ class _ChatScreenState extends State<ChatScreen> {
                       }
                       return ListView.builder(
                         controller: _scrollCtrl,
+                        reverse: true,
                         physics: const ClampingScrollPhysics(),
                         padding: const EdgeInsets.all(12),
                         itemCount: msgs.length,
                         itemBuilder: (context, index) {
-                          final m = msgs[index];
+                          final m = msgs[msgs.length - 1 - index];
                           final msgId = (m['id'] ?? '').toString();
                           final senderUid = (m['senderUid'] ?? '').toString();
                           final isMe = senderUid == myUid;
