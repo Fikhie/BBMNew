@@ -1,34 +1,30 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:file_picker/file_picker.dart';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
 import 'package:vibration/vibration.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/sound_service.dart';
 import 'emoji_picker_bar.dart';
-import 'group_info_screen.dart';
 
 class GroupChatScreen extends StatefulWidget {
   final String groupId;
   final String groupName;
-  final String myName;
-  final String myPin;
-  final String? initialPhotoBase64;
-  final List<Map<String, dynamic>> initialMembers;
-  final List<String> initialAdminPins;
+  final String? groupDescription;
 
   const GroupChatScreen({
     super.key,
     required this.groupId,
     required this.groupName,
-    required this.myName,
-    this.myPin = '',
-    this.initialPhotoBase64,
-    this.initialMembers = const [],
-    this.initialAdminPins = const [],
+    this.groupDescription,
   });
 
   @override
@@ -39,105 +35,90 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   final FirebaseChatService _chatService = FirebaseChatService();
   final SoundService _soundService = SoundService();
   final TextEditingController _msgCtrl = TextEditingController();
-  final TextEditingController _searchCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final ImagePicker _picker = ImagePicker();
-  final Set<String> _seenMsgIds = {};
-  final Set<String> _selectedIds = {};
-  bool _initialized = false;
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _player = AudioPlayer();
+
+  int _lastCount = 0;
+  String _lastMsgId = '';
+  bool _initialScrolled = false;
+
+  bool _isRecording = false;
+  int _recordSec = 0;
+  Timer? _recordTimer;
+  String? _playingMsgId;
+  final Set<String> _notifiedMsgIds = {};
+  bool _initializedStream = false;
+
   bool _showEmoji = false;
-  bool _showMoreMenu = false;
-  bool _showSearch = false;
-  String _searchQuery = '';
-  int _lastMsgCount = 0;
 
-  late String _currentGroupName;
-  String? _currentPhotoBase64;
-  late List<Map<String, dynamic>> _currentMembers;
-  late List<String> _currentAdminPins;
-
-  @override
-  void initState() {
-    super.initState();
-    _currentGroupName = widget.groupName;
-    _currentPhotoBase64 = widget.initialPhotoBase64;
-    _currentMembers = widget.initialMembers.map((m) => Map<String, dynamic>.from(m)).toList();
-    _currentAdminPins = List<String>.from(widget.initialAdminPins);
-  }
-
-  Future<void> _openGroupInfo() async {
-    final result = await Navigator.push<Map<String, dynamic>>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => GroupInfoScreen(
-          groupId: widget.groupId,
-          initialGroupName: _currentGroupName,
-          initialPhotoBase64: _currentPhotoBase64,
-          initialMembers: _currentMembers,
-          initialAdminPins: _currentAdminPins,
-          currentUserPin: widget.myPin,
-          currentUserName: widget.myName,
-        ),
-      ),
-    );
-    if (result != null && mounted) {
-      if (result['deleted'] == true) {
-        Navigator.pop(context, true);
-        return;
-      }
-      setState(() {
-        if (result['groupName'] != null && result['groupName'].toString().trim().isNotEmpty) {
-          _currentGroupName = result['groupName'].toString().trim();
-        }
-        if (result['photoBase64'] != null) _currentPhotoBase64 = result['photoBase64']?.toString();
-        if (result['members'] is List) {
-          _currentMembers = (result['members'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-        }
-        if (result['adminPins'] is List) {
-          _currentAdminPins = (result['adminPins'] as List).map((e) => e.toString()).toList();
-        }
-      });
+  Uint8List? _tryDecodeBase64(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final cleaned = raw.contains(',') ? raw.split(',').last.trim() : raw.trim();
+      return base64Decode(cleaned);
+    } catch (_) {
+      return null;
     }
   }
 
-  void _scrollToBottom({bool jump = false}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+  bool _isNearBottom() {
+    if (!_scrollCtrl.hasClients) return true;
+    final pos = _scrollCtrl.position;
+    return (pos.maxScrollExtent - pos.pixels) <= 240;
+  }
+
+  void _scrollToBottom({bool animated = true, bool force = false}) {
+    void jumpOrAnimate() {
       if (!_scrollCtrl.hasClients) return;
       final target = _scrollCtrl.position.maxScrollExtent;
-      if (jump) {
+      if (target <= 0) return;
+      if (!animated) {
         _scrollCtrl.jumpTo(target);
       } else {
-        _scrollCtrl.animateTo(target, duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+        _scrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (force || !_initialScrolled || _isNearBottom()) {
+        jumpOrAnimate();
+        Future.delayed(const Duration(milliseconds: 90), () {
+          if (mounted) jumpOrAnimate();
+        });
       }
     });
   }
 
-  void _checkIncoming(List<Map<String, dynamic>> msgs, String myUid) {
-    final ids = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
-    if (!_initialized) {
-      _seenMsgIds.addAll(ids);
-      _initialized = true;
-      _lastMsgCount = msgs.length;
-      _scrollToBottom(jump: true);
+  void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
+    final currentIds = msgs
+        .map((m) => (m['id'] ?? '').toString())
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    if (!_initializedStream) {
+      _notifiedMsgIds.addAll(currentIds);
+      _initializedStream = true;
       return;
     }
-    if (msgs.length != _lastMsgCount) {
-      _lastMsgCount = msgs.length;
-      _scrollToBottom(jump: false);
-    }
+
     for (final m in msgs) {
-      final id = (m['id'] ?? '').toString();
+      final msgId = (m['id'] ?? '').toString();
       final senderUid = (m['senderUid'] ?? '').toString();
-      if (id.isEmpty || senderUid == myUid || _seenMsgIds.contains(id)) continue;
-      _seenMsgIds.add(id);
+      if (msgId.isEmpty || senderUid == myUid || _notifiedMsgIds.contains(msgId)) continue;
+      _notifiedMsgIds.add(msgId);
+      final uniqueKey = 'group:${widget.groupId}:$msgId';
+      if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
       final isPing = m['isPing'] == true;
       if (isPing) {
         Vibration.hasVibrator().then((v) {
           if (v == true) Vibration.vibrate(duration: 350);
         });
       }
-      final uniqueKey = 'group:${widget.groupId}:$id';
-      if (!FirebaseChatService.canPlayNotificationForMessage(uniqueKey)) continue;
       _soundService.playChatNotification(isPing: isPing);
     }
   }
@@ -147,183 +128,227 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     final sel = _msgCtrl.selection;
     if (sel.isValid && sel.start >= 0 && sel.end >= 0) {
       final next = text.replaceRange(sel.start, sel.end, emoji);
-      _msgCtrl.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: sel.start + emoji.length));
+      _msgCtrl.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: sel.start + emoji.length),
+      );
     } else {
       _msgCtrl.text = '$text$emoji';
       _msgCtrl.selection = TextSelection.collapsed(offset: _msgCtrl.text.length);
     }
   }
 
-  Future<void> _send({bool isPing = false}) async {
+  Future<void> _sendText() async {
     final text = _msgCtrl.text.trim();
-    if (!isPing && text.isEmpty) return;
-    if (!isPing) _msgCtrl.clear();
-    setState(() => _showMoreMenu = false);
-    if (isPing && (await Vibration.hasVibrator() ?? false)) {
+    if (text.isEmpty) return;
+    _msgCtrl.clear();
+    setState(() => _showEmoji = false);
+    try {
+      await _chatService.sendGroupMessage(
+        groupId: widget.groupId,
+        text: text,
+      );
+      _scrollToBottom(force: true);
+    } catch (e) {
+      if (!mounted) return;
+      _msgCtrl.text = text;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Pesan grup gagal terkirim: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  Future<void> _sendPhoto() async {
+    try {
+      final picked = await _picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 72,
+      );
+      if (picked == null) return;
+      final bytes = await File(picked.path).readAsBytes();
+      await _chatService.sendGroupMessage(
+        groupId: widget.groupId,
+        text: 'Foto',
+        mediaType: 'photo',
+        mediaBase64: base64Encode(bytes),
+        mediaName: picked.name,
+      );
+      _scrollToBottom(force: true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengirim foto: $e')),
+      );
+    }
+  }
+
+  Future<void> _sendFile() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(withData: true);
+      if (result == null || result.files.isEmpty) return;
+      final pf = result.files.first;
+      List<int>? rawBytes = pf.bytes;
+      if (rawBytes == null && pf.path != null) {
+        rawBytes = await File(pf.path!).readAsBytes();
+      }
+      if (rawBytes == null || rawBytes.isEmpty) return;
+      if (rawBytes.length > 2500000) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ukuran file terlalu besar (maks. ~2.5 MB).')),
+        );
+        return;
+      }
+      await _chatService.sendGroupMessage(
+        groupId: widget.groupId,
+        text: 'File: ${pf.name}',
+        mediaType: 'file',
+        mediaBase64: base64Encode(rawBytes),
+        mediaName: pf.name,
+      );
+      _scrollToBottom(force: true);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal mengirim file: $e')),
+      );
+    }
+  }
+
+  Future<void> _sendPing() async {
+    if (await Vibration.hasVibrator() ?? false) {
       Vibration.vibrate(duration: 350);
     }
     await _chatService.sendGroupMessage(
       groupId: widget.groupId,
-      senderName: widget.myName,
-      text: isPing ? 'PING!!!' : text,
-      isPing: isPing,
+      text: 'PING!!!',
+      isPing: true,
     );
-    _scrollToBottom(jump: false);
+    _scrollToBottom(force: true);
   }
 
-  Future<bool?> _showMediaPreviewDialog({
-    required String title,
-    required String subtitle,
-    Uint8List? imageBytes,
-    String videoQuality = 'HD',
-    void Function(String)? onQualityChanged,
-  }) {
-    String q = videoQuality;
-    return showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text(title),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (imageBytes != null)
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.memory(imageBytes, height: 180, fit: BoxFit.cover),
-                )
-              else
-                const Icon(Icons.perm_media_rounded, size: 64, color: Color(0xFF0098DA)),
-              const SizedBox(height: 8),
-              Text(subtitle, textAlign: TextAlign.center),
-              if (onQualityChanged != null) ...[
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  value: q,
-                  decoration: const InputDecoration(labelText: 'Kualitas Kompresi Video', border: OutlineInputBorder()),
-                  items: const [
-                    DropdownMenuItem(value: 'HD', child: Text('HD (720p)')),
-                    DropdownMenuItem(value: '480', child: Text('480p')),
-                  ],
-                  onChanged: (val) {
-                    if (val == null) return;
-                    setLocal(() => q = val);
-                    onQualityChanged(val);
-                  },
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Kirim')),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _sendGroupPhoto() async {
-    setState(() => _showMoreMenu = false);
-    final picked = await _picker.pickImage(source: ImageSource.gallery);
-    if (picked == null) return;
-    final bytes = await File(picked.path).readAsBytes();
-    final ok = await _showMediaPreviewDialog(
-      title: 'Preview Foto',
-      subtitle: picked.name,
-      imageBytes: bytes,
-    );
-    if (ok != true) return;
-    await _chatService.sendGroupMessage(
-      groupId: widget.groupId,
-      senderName: widget.myName,
-      text: 'Foto',
-      mediaType: 'photo',
-      mediaBase64: base64Encode(bytes),
-      mediaName: picked.name,
-    );
-    _scrollToBottom(jump: false);
-  }
-
-  Future<void> _sendGroupVideo() async {
-    setState(() => _showMoreMenu = false);
-    final picked = await _picker.pickVideo(source: ImageSource.gallery);
-    if (picked == null) return;
-    String quality = 'HD';
-    final ok = await _showMediaPreviewDialog(
-      title: 'Preview Video',
-      subtitle: picked.name,
-      videoQuality: quality,
-      onQualityChanged: (v) => quality = v,
-    );
-    if (ok != true) return;
-    final bytes = await File(picked.path).readAsBytes();
-    await _chatService.sendGroupMessage(
-      groupId: widget.groupId,
-      senderName: widget.myName,
-      text: 'Video ($quality): ${picked.name}',
-      mediaType: 'video',
-      mediaBase64: base64Encode(bytes),
-      mediaName: picked.name,
-    );
-    _scrollToBottom(jump: false);
-  }
-
-  Future<void> _sendGroupFile() async {
-    setState(() => _showMoreMenu = false);
-    final result = await FilePicker.platform.pickFiles(withData: true);
-    if (result == null || result.files.isEmpty) return;
-    final pf = result.files.first;
-    final ok = await _showMediaPreviewDialog(title: 'Preview File', subtitle: pf.name);
-    if (ok != true) return;
-    final bytes = pf.bytes ?? (pf.path != null ? await File(pf.path!).readAsBytes() : <int>[]);
-    await _chatService.sendGroupMessage(
-      groupId: widget.groupId,
-      senderName: widget.myName,
-      text: 'File: ${pf.name}',
-      mediaType: 'file',
-      mediaBase64: base64Encode(bytes),
-      mediaName: pf.name,
-    );
-    _scrollToBottom(jump: false);
-  }
-
-  void _toggleSelect(String id) {
-    if (id.isEmpty) return;
-    setState(() {
-      if (_selectedIds.contains(id)) {
-        _selectedIds.remove(id);
-      } else {
-        _selectedIds.add(id);
+  Future<void> _toggleVoiceRecord() async {
+    if (_isRecording) {
+      _recordTimer?.cancel();
+      final path = await _recorder.stop();
+      final duration = _recordSec < 1 ? 1 : _recordSec;
+      setState(() {
+        _isRecording = false;
+        _recordSec = 0;
+      });
+      if (path != null && File(path).existsSync()) {
+        final bytes = await File(path).readAsBytes();
+        await _chatService.sendGroupMessage(
+          groupId: widget.groupId,
+          text: 'Pesan suara (${duration}s)',
+          audioBase64: base64Encode(bytes),
+          audioDurationSec: duration,
+        );
+        _scrollToBottom(force: true);
       }
+      return;
+    }
+
+    final micStatus = await Permission.microphone.request();
+    if (!micStatus.isGranted) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Izin mikrofon diperlukan untuk mengirim voice.')),
+      );
+      return;
+    }
+
+    final dir = await getTemporaryDirectory();
+    final filePath = '${dir.path}/group_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(
+      const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100),
+      path: filePath,
+    );
+
+    setState(() {
+      _isRecording = true;
+      _recordSec = 0;
+      _showEmoji = false;
+    });
+
+    _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() => _recordSec++);
     });
   }
 
-  Future<void> _handleSelectionAction(String action, List<Map<String, dynamic>> msgs) async {
-    final chosen = msgs.where((m) => _selectedIds.contains((m['id'] ?? '').toString())).toList();
-    if (chosen.isEmpty) return;
-    if (action == 'copy') {
-      final joined = chosen.map((m) => (m['text'] ?? '').toString()).join('\n');
-      await Clipboard.setData(ClipboardData(text: joined));
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Pesan disalin.')));
-    } else if (action == 'forward') {
-      final joined = chosen.map((m) => (m['text'] ?? '').toString()).join('\n');
-      await _chatService.sendGroupMessage(groupId: widget.groupId, senderName: widget.myName, text: 'Diteruskan: $joined');
-    } else if (action == 'delete') {
-      for (final m in chosen) {
-        final id = (m['id'] ?? '').toString();
-        if (id.isNotEmpty) {
-          await _chatService.deleteMessagesForMeOnly(widget.groupId, [id]);
-        }
+  Future<void> _playVoice(String msgId, String audioBase64) async {
+    if (audioBase64.isEmpty) return;
+    try {
+      if (_playingMsgId == msgId) {
+        await _player.stop();
+        setState(() => _playingMsgId = null);
+        return;
       }
+      final bytes = base64Decode(audioBase64);
+      final dir = await getTemporaryDirectory();
+      final tempFile = File('${dir.path}/group_play_$msgId.m4a');
+      await tempFile.writeAsBytes(bytes, flush: true);
+
+      setState(() => _playingMsgId = msgId);
+      await _player.play(DeviceFileSource(tempFile.path));
+      _player.onPlayerComplete.listen((_) {
+        if (mounted) setState(() => _playingMsgId = null);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _playingMsgId = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Gagal memutar pesan suara.')),
+      );
     }
-    if (mounted) setState(() => _selectedIds.clear());
+  }
+
+  Future<void> _confirmDeleteGroup() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Grup'),
+        content: Text('Hapus grup "${widget.groupName}" beserta riwayat pesannya?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await _chatService.deleteGroup(widget.groupId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Grup berhasil dihapus.')),
+      );
+      Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus grup: $e')),
+      );
+    }
   }
 
   @override
   void dispose() {
+    _recordTimer?.cancel();
+    _recorder.dispose();
+    _player.dispose();
     _msgCtrl.dispose();
-    _searchCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -332,164 +357,243 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   Widget build(BuildContext context) {
     final myUid = _chatService.currentUid;
     final isDark = appThemeService.isDarkMode;
-    final peerBubble = isDark ? const Color(0xFF232A35) : Colors.white;
-    final peerTextColor = isDark ? Colors.white : const Color(0xFF12161C);
     final inputBarBg = isDark ? const Color(0xFF1A2028) : Colors.white;
     final actionRowBg = isDark ? const Color(0xFF141920) : const Color(0xFFF3F6F9);
 
     return Scaffold(
       appBar: AppBar(
-        title: _selectedIds.isNotEmpty
-            ? Text('${_selectedIds.length} dipilih')
-            : GestureDetector(
-                onTap: _openGroupInfo,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(child: Text('Grup — $_currentGroupName', overflow: TextOverflow.ellipsis)),
-                    const Icon(Icons.arrow_drop_down_rounded),
-                  ],
-                ),
-              ),
-        actions: [
-          if (_selectedIds.isEmpty) ...[
-            IconButton(
-              icon: Icon(_showSearch ? Icons.close : Icons.search),
-              onPressed: () => setState(() {
-                _showSearch = !_showSearch;
-                if (!_showSearch) {
-                  _searchCtrl.clear();
-                  _searchQuery = '';
-                }
-              }),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              widget.groupName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
             ),
-            IconButton(icon: const Icon(Icons.info_outline_rounded), onPressed: _openGroupInfo),
+            if ((widget.groupDescription ?? '').trim().isNotEmpty)
+              Text(
+                widget.groupDescription!.trim(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Colors.white70),
+              ),
           ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.notifications_active_rounded),
+            tooltip: 'Kirim PING ke Grup',
+            onPressed: _sendPing,
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete_outline),
+            tooltip: 'Hapus Grup',
+            onPressed: _confirmDeleteGroup,
+          ),
         ],
       ),
       body: Column(
         children: [
-          if (_showSearch)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-              child: TextField(
-                controller: _searchCtrl,
-                onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
-                decoration: InputDecoration(
-                  hintText: 'Cari chat atau pesan di grup...',
-                  prefixIcon: const Icon(Icons.search),
-                  isDense: true,
-                  filled: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-                ),
-              ),
-            ),
           Expanded(
             child: StreamBuilder<List<Map<String, dynamic>>>(
               stream: _chatService.streamGroupMessages(widget.groupId),
               builder: (context, snapshot) {
-                final allMsgs = snapshot.data ?? [];
-                if (allMsgs.isNotEmpty) _checkIncoming(allMsgs, myUid);
-                final msgs = _searchQuery.isEmpty
-                    ? allMsgs
-                    : allMsgs.where((m) => (m['text'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList();
+                if (snapshot.hasError) {
+                  return Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        'Gagal memuat pesan grup: ${snapshot.error}',
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  );
+                }
 
-                return Column(
-                  children: [
-                    if (_selectedIds.isNotEmpty)
-                      Container(
-                        color: const Color(0xFF172230),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                final msgs = snapshot.data ?? [];
+                if (msgs.isNotEmpty) {
+                  final newestId = (msgs.last['id'] ?? '').toString();
+                  final hasNewMsg = !_initialScrolled ||
+                      msgs.length != _lastCount ||
+                      (newestId.isNotEmpty && newestId != _lastMsgId);
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _handleIncomingSound(msgs, myUid);
+                    if (hasNewMsg) {
+                      final isIncoming = newestId != _lastMsgId &&
+                          (msgs.last['senderUid'] ?? '').toString() != myUid;
+                      _lastCount = msgs.length;
+                      _lastMsgId = newestId;
+                      _scrollToBottom(animated: _initialScrolled, force: isIncoming);
+                      _initialScrolled = true;
+                    }
+                  });
+                }
+
+                if (msgs.isEmpty) {
+                  return const Center(
+                    child: Text('Belum ada pesan di grup ini. Mulai obrolan pertama.'),
+                  );
+                }
+
+                return ListView.builder(
+                  controller: _scrollCtrl,
+                  physics: const ClampingScrollPhysics(),
+                  padding: const EdgeInsets.all(12),
+                  itemCount: msgs.length,
+                  itemBuilder: (context, index) {
+                    final m = msgs[index];
+                    final msgId = (m['id'] ?? '').toString();
+                    final senderUid = (m['senderUid'] ?? '').toString();
+                    final senderName = (m['senderName'] ?? 'Anggota').toString();
+                    final isMe = senderUid == myUid;
+                    final text = (m['text'] ?? '').toString();
+                    final isPing = m['isPing'] == true;
+                    final type = (m['type'] ?? 'text').toString();
+                    final audioBase64 = (m['audioBase64'] ?? '').toString();
+                    final mediaBase64 = (m['mediaBase64'] ?? '').toString();
+                    final durationSec = (m['audioDurationSec'] ?? 0).toString();
+
+                    Widget contentWidget;
+                    if (type == 'voice') {
+                      contentWidget = InkWell(
+                        onTap: () => _playVoice(msgId, audioBase64),
                         child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text('${_selectedIds.length} pesan dipilih', style: const TextStyle(color: Colors.white)),
-                            const Spacer(),
-                            PopupMenuButton<String>(
-                              icon: const Icon(Icons.more_vert, color: Colors.white),
-                              onSelected: (a) => _handleSelectionAction(a, allMsgs),
-                              itemBuilder: (_) => const [
-                                PopupMenuItem(value: 'copy', child: Text('Copy')),
-                                PopupMenuItem(value: 'forward', child: Text('Teruskan')),
-                                PopupMenuItem(value: 'delete', child: Text('Hapus')),
-                              ],
+                            Icon(
+                              _playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              'Voice (${durationSec}s)',
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
                             ),
                           ],
                         ),
-                      ),
-                    Expanded(
-                      child: msgs.isEmpty
-                          ? const Center(child: Text('Belum ada pesan di grup ini.'))
-                          : ListView.builder(
-                              controller: _scrollCtrl,
-                              padding: const EdgeInsets.all(12),
-                              itemCount: msgs.length,
-                              itemBuilder: (context, index) {
-                                final m = msgs[index];
-                                final id = (m['id'] ?? '').toString();
-                                final senderUid = (m['senderUid'] ?? '').toString();
-                                final senderName = (m['senderName'] ?? 'Anggota').toString();
-                                final text = (m['text'] ?? '').toString();
-                                final isPing = m['isPing'] == true;
-                                final isMe = senderUid == myUid;
-                                final checked = _selectedIds.contains(id);
+                      );
+                    } else if (type == 'photo' && mediaBase64.isNotEmpty) {
+                      final imgBytes = _tryDecodeBase64(mediaBase64);
+                      contentWidget = imgBytes != null
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.memory(imgBytes, width: 190, fit: BoxFit.cover),
+                                ),
+                                if (text.isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                                ],
+                              ],
+                            )
+                          : Text(text, style: const TextStyle(color: Colors.white));
+                    } else {
+                      contentWidget = Text(
+                        text,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
+                          fontSize: isPing ? 16 : 14,
+                        ),
+                      );
+                    }
 
-                                return Align(
-                                  alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
-                                  child: InkWell(
-                                    onLongPress: () => _toggleSelect(id),
-                                    onTap: () {
-                                      if (_selectedIds.isNotEmpty) _toggleSelect(id);
-                                    },
-                                    child: Container(
-                                      margin: const EdgeInsets.only(bottom: 8),
-                                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                                      decoration: BoxDecoration(
-                                        color: checked
-                                            ? const Color(0xFF0098DA)
-                                            : (isPing ? const Color(0xFFF27624) : (isMe ? const Color(0xFF005C8A) : peerBubble)),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          if (!isMe)
-                                            Text(senderName, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFFF27624))),
-                                          Text(
-                                            text,
-                                            style: TextStyle(
-                                              color: (isPing || isMe || checked) ? Colors.white : peerTextColor,
-                                              fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
+                    return Align(
+                      alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
+                      child: Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
+                        decoration: BoxDecoration(
+                          color: isPing
+                              ? const Color(0xFFF27624)
+                              : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!isMe)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 3),
+                                child: Text(
+                                  senderName,
+                                  style: const TextStyle(
+                                    color: Colors.lightBlueAccent,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
+                                ),
+                              ),
+                            contentWidget,
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 );
               },
             ),
           ),
+          if (_isRecording)
+            Container(
+              width: double.infinity,
+              color: Colors.red.withOpacity(0.2),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Text(
+                'Merekam voice grup... ${_recordSec}s (tekan ikon mic lagi untuk kirim)',
+                style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600),
+              ),
+            ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             color: inputBarBg,
             child: Row(
               children: [
                 Expanded(
-                  child: TextField(
-                    controller: _msgCtrl,
-                    onSubmitted: (_) => _send(isPing: false),
-                    decoration: const InputDecoration(hintText: 'Tulis pesan grup...', border: InputBorder.none),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF12161C) : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(24),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _msgCtrl,
+                            textInputAction: TextInputAction.send,
+                            onTap: () {
+                              if (_showEmoji) setState(() => _showEmoji = false);
+                            },
+                            onSubmitted: (_) => _sendText(),
+                            decoration: const InputDecoration(
+                              hintText: 'Tulis pesan grup...',
+                              border: InputBorder.none,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded),
+                          color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA),
+                          tooltip: 'Voice',
+                          onPressed: _toggleVoiceRecord,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                IconButton(icon: const Icon(Icons.notifications_active_rounded, color: Color(0xFFF27624)), onPressed: () => _send(isPing: true)),
+                const SizedBox(width: 8),
                 CircleAvatar(
                   backgroundColor: const Color(0xFF0098DA),
-                  child: IconButton(icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20), onPressed: () => _send(isPing: false)),
+                  child: IconButton(
+                    icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20),
+                    onPressed: _sendText,
+                  ),
                 ),
               ],
             ),
@@ -498,15 +602,39 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
             color: actionRowBg,
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
-                Expanded(child: IconButton(icon: const Icon(Icons.emoji_emotions_rounded), onPressed: () => setState(() => _showEmoji = !_showEmoji))),
-                Expanded(child: IconButton(icon: const Icon(Icons.photo_rounded), onPressed: _sendGroupPhoto)),
-                Expanded(child: IconButton(icon: const Icon(Icons.videocam_rounded), onPressed: _sendGroupVideo)),
-                Expanded(child: IconButton(icon: const Icon(Icons.attach_file_rounded), onPressed: _sendGroupFile)),
+                IconButton(
+                  icon: const Icon(Icons.emoji_emotions_rounded, color: Color(0xFFEAB308)),
+                  tooltip: 'Emoji',
+                  onPressed: () {
+                    FocusScope.of(context).unfocus();
+                    setState(() => _showEmoji = !_showEmoji);
+                  },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.photo_rounded, color: Color(0xFFF27624)),
+                  tooltip: 'Foto',
+                  onPressed: _sendPhoto,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.attach_file_rounded, color: Color(0xFF10B981)),
+                  tooltip: 'File',
+                  onPressed: _sendFile,
+                ),
+                IconButton(
+                  icon: const Icon(Icons.notifications_active_rounded, color: Color(0xFFF27624)),
+                  tooltip: 'PING!!!',
+                  onPressed: _sendPing,
+                ),
               ],
             ),
           ),
-          if (_showEmoji) EmojiPickerBar(isDark: isDark, onEmojiSelected: _insertEmoji),
+          if (_showEmoji)
+            EmojiPickerBar(
+              isDark: isDark,
+              onEmojiSelected: _insertEmoji,
+            ),
         ],
       ),
     );
