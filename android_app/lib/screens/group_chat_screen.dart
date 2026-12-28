@@ -19,12 +19,14 @@ class GroupChatScreen extends StatefulWidget {
   final String groupId;
   final String groupName;
   final String? groupDescription;
+  final String? myName;
 
   const GroupChatScreen({
     super.key,
     required this.groupId,
     required this.groupName,
     this.groupDescription,
+    this.myName,
   });
 
   @override
@@ -146,6 +148,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     try {
       await _chatService.sendGroupMessage(
         groupId: widget.groupId,
+        senderName: widget.myName,
         text: text,
       );
       _scrollToBottom(force: true);
@@ -173,6 +176,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       final bytes = await File(picked.path).readAsBytes();
       await _chatService.sendGroupMessage(
         groupId: widget.groupId,
+        senderName: widget.myName,
         text: 'Foto',
         mediaType: 'photo',
         mediaBase64: base64Encode(bytes),
@@ -206,6 +210,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       }
       await _chatService.sendGroupMessage(
         groupId: widget.groupId,
+        senderName: widget.myName,
         text: 'File: ${pf.name}',
         mediaType: 'file',
         mediaBase64: base64Encode(rawBytes),
@@ -226,6 +231,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     }
     await _chatService.sendGroupMessage(
       groupId: widget.groupId,
+      senderName: widget.myName,
       text: 'PING!!!',
       isPing: true,
     );
@@ -245,6 +251,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
         final bytes = await File(path).readAsBytes();
         await _chatService.sendGroupMessage(
           groupId: widget.groupId,
+          senderName: widget.myName,
           text: 'Pesan suara (${duration}s)',
           audioBase64: base64Encode(bytes),
           audioDurationSec: duration,
