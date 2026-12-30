@@ -161,7 +161,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
+  void _handleIncomingSound(List> msgs, String myUid) {
     final currentIds = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
     if (!_initializedStream) {
       _notifiedMsgIds.addAll(currentIds);
@@ -741,7 +741,7 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: StreamBuilder<List<Map<String, dynamic>>>(
+                  child: StreamBuilder<List>>(
                     stream: _chatService.streamMessages(widget.peerUid),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
@@ -772,10 +772,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           _handleIncomingSound(msgs, myUid);
                           if (hasNewMsg) {
                             final isIncoming = newestId != _lastMsgId && (msgs.last['senderUid'] ?? '').toString() != myUid;
+                            final shouldAnimate = _initialScrolled;
                             _lastCount = msgs.length;
                             _lastMsgId = newestId;
-                            _scrollToBottom(animated: _initialScrolled, force: isIncoming);
                             _initialScrolled = true;
+                            _scrollToBottom(animated: shouldAnimate, force: !shouldAnimate || isIncoming);
                           }
                         });
                       }
@@ -1070,3 +1071,6 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 }
+```[cite: 6]
+
+Sebutkan saja nama file berikutnya (`Group chat screen`, `Firebase chat service`, `Local store service`, atau `Chat list tab`) bila ingin langsung saya tampilkan.
