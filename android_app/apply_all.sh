@@ -7,6 +7,7 @@ mkdir -p "${TARGET_DIR}/lib/services" "${TARGET_DIR}/lib/screens" "${TARGET_DIR}
 for f in \
   "lib/services/firebase_chat_service.dart" \
   "lib/services/local_store_service.dart" \
+  "lib/services/prayer_schedule_service.dart" \
   "lib/services/tau_notification_service.dart" \
   "lib/services/tau_notification_and_timeline.dart" \
   "lib/screens/home_screen.dart" \
