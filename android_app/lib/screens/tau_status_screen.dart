@@ -459,7 +459,10 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
     });
     await _saveLikedIds();
     try {
-      await _chatService.toggleStatusLike(statusId);
+      final actorId = (FirebaseAuth.instance.currentUser?.uid ?? '').trim().isNotEmpty
+          ? FirebaseAuth.instance.currentUser!.uid.trim()
+          : widget.currentUserPin.trim().toUpperCase();
+      await (_chatService as dynamic).toggleStatusLike(statusId, actorId);
     } catch (_) {}
   }
 
@@ -535,7 +538,14 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
                         _commentsByStatus[statusId] = current;
                         await _saveComments();
                         try {
-                          await _chatService.addStatusComment(statusId, text);
+                          final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
+                          await (_chatService as dynamic).addStatusComment(statusId, <String, dynamic>{
+                            'authorUid': uid,
+                            'authorPin': widget.currentUserPin.trim().toUpperCase(),
+                            'authorName': widget.currentUserName,
+                            'text': text,
+                            'timestamp': entry['ts'],
+                          });
                         } catch (_) {}
                         if (mounted) setState(() {});
                         setModalState(() {});
