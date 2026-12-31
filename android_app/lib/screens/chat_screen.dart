@@ -249,18 +249,22 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _scrollToBottom({bool animated = true, bool force = false}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void runJump() {
       if (!mounted || !_scrollCtrl.hasClients) return;
       if (!force && _initialScrolled && !_isNearBottom()) return;
-      if (!animated) {
+      if (!animated || force) {
         _scrollCtrl.jumpTo(0.0);
       } else {
         _scrollCtrl.animateTo(
           0.0,
-          duration: const Duration(milliseconds: 220),
+          duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
         );
       }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      runJump();
+      Future.delayed(const Duration(milliseconds: 80), runJump);
     });
   }
 
@@ -645,8 +649,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         final newestSender = (msgs.last['senderUid'] ?? '').toString();
                         final hasNewMsg = !_initialScrolled || msgs.length != _lastCount || (newestId.isNotEmpty && newestId != _lastMsgId);
                         if (hasNewMsg) {
-                          final shouldForce = !_initialScrolled || newestSender == myUid;
-                          final shouldAnimate = _initialScrolled;
+                          final isFirstLoad = !_initialScrolled;
+                          final shouldForce = isFirstLoad || newestSender == myUid;
+                          final shouldAnimate = !isFirstLoad && newestSender != myUid;
                           _lastCount = msgs.length;
                           _lastMsgId = newestId;
                           _initialScrolled = true;

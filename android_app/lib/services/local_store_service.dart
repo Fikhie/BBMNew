@@ -292,14 +292,34 @@ class LocalStoreService {
     final byUid = idx['byUid']!;
     final byPin = idx['byPin']!;
     final raw = await _readMapOfMaps(_groupsKey);
-    return raw.values.map((g) {
-      return applyMasterContact(
-        g,
-        byUid,
-        byPin,
-        uidFields: const ['ownerUid', 'uid'],
-      );
+    final list = raw.values.map((g) {
+      final copy = Map<String, dynamic>.from(g);
+      final originalGroupName = (copy['name'] ?? '').toString().trim();
+      final originalGroupPhoto = (copy['photoBase64'] ?? '').toString();
+      final ownerUid = (copy['ownerUid'] ?? '').toString().trim();
+      final ownerPin = normalizePin((copy['ownerPin'] ?? '').toString());
+      Map<String, dynamic>? ownerMaster;
+      if (ownerUid.isNotEmpty && byUid.containsKey(ownerUid)) {
+        ownerMaster = byUid[ownerUid];
+      } else if (ownerPin.isNotEmpty && byPin.containsKey(ownerPin)) {
+        ownerMaster = byPin[ownerPin];
+      }
+      if (ownerMaster != null) {
+        copy['ownerName'] = (ownerMaster['name'] ?? copy['ownerName'] ?? '').toString();
+        copy['ownerPhotoBase64'] = (ownerMaster['photoBase64'] ?? copy['ownerPhotoBase64'] ?? '').toString();
+      }
+      if (originalGroupName.isNotEmpty) {
+        copy['name'] = originalGroupName;
+      }
+      copy['photoBase64'] = originalGroupPhoto;
+      return copy;
     }).toList();
+    list.sort((a, b) {
+      final ta = (a['updatedAt'] is int) ? a['updatedAt'] as int : 0;
+      final tb = (b['updatedAt'] is int) ? b['updatedAt'] as int : 0;
+      return tb.compareTo(ta);
+    });
+    return list;
   }
 
   Future<List<Map<String, dynamic>>> getGroupMessages(String groupId) async {
