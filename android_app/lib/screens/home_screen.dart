@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'dart:convert';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:image_picker/image_picker.dart';
@@ -806,7 +808,30 @@ class _HomeScreenState extends State<HomeScreen> {
             builder: (context, snap) {
               if (snap.hasData && snap.data!.isNotEmpty) {
                 _offlineContactsCache = snap.data!;
-                unawaited(LocalStoreService.instance.saveContacts(snap.data!));
+                unawaited(() async {
+                  try {
+                    await (LocalStoreService.instance as dynamic).saveContacts(snap.data!);
+                  } catch (_) {
+                    final prefs = await SharedPreferences.getInstance();
+                    await prefs.setString('tau_contacts_offline_v1', jsonEncode(snap.data!));
+                  }
+                }());
+              }
+              if (_offlineContactsCache.isEmpty) {
+                unawaited(SharedPreferences.getInstance().then((prefs) {
+                  final raw = prefs.getString('tau_contacts_offline_v1');
+                  if (raw != null && raw.isNotEmpty && mounted) {
+                    try {
+                      final list = (jsonDecode(raw) as List)
+                          .whereType<Map>()
+                          .map((e) => Map<String, dynamic>.from(e))
+                          .toList();
+                      if (list.isNotEmpty) {
+                        setState(() => _offlineContactsCache = list);
+                      }
+                    } catch (_) {}
+                  }
+                }));
               }
               final source = (snap.data != null && snap.data!.isNotEmpty)
                   ? snap.data!

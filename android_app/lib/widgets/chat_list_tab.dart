@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
-import 'chat_screen.dart';
+import '../screens/chat_screen.dart';
 import 'contact_requests_screen.dart';
 import 'tau_bubble_avatar.dart';
 
@@ -151,7 +151,7 @@ class _ChatListTabState extends State<ChatListTab> {
                 onTap: () {
                   Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const ContactRequestsScreen()),
+                    MaterialPageRoute(builder: (_) => ContactRequestsScreen()),
                   );
                 },
               ),
