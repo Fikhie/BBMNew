@@ -299,6 +299,15 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       backgroundColor: const Color(0xFF0D131A),
       appBar: AppBar(
         backgroundColor: const Color(0xFF151E29),
+        leading: _selectionMode
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () => setState(() {
+                  _selectedMsgIds.clear();
+                  _selectionMode = false;
+                }),
+              )
+            : null,
         title: _selectionMode
             ? Text('${_selectedMsgIds.length} dipilih')
             : InkWell(
@@ -346,7 +355,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               itemBuilder: (_) => [
                 const PopupMenuItem(value: 'delete', child: Text('Hapus pesan')),
                 const PopupMenuItem(value: 'copy', child: Text('Salin pesan')),
-                if (canEdit) const PopupMenuItem(value: 'edit', child: Text('Edit pesan')),
+                if (_selectedMsgIds.length == 1 && canEdit) const PopupMenuItem(value: 'edit', child: Text('Edit pesan')),
               ],
             ),
         ],
@@ -423,8 +432,21 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                           selectedIds: _selectedMsgIds,
                           onLongPressEntry: (entry) => setState(() {
                             _selectionMode = true;
-                            if (!_selectedMsgIds.remove(entry.id)) _selectedMsgIds.add(entry.id);
+                            if (!_selectedMsgIds.remove(entry.id)) {
+                              _selectedMsgIds.add(entry.id);
+                            } else if (_selectedMsgIds.isEmpty) {
+                              _selectionMode = false;
+                            }
                           }),
+                          onTapEntry: (entry) {
+                            if (!_selectionMode) return;
+                            setState(() {
+                              if (!_selectedMsgIds.remove(entry.id)) {
+                                _selectedMsgIds.add(entry.id);
+                              }
+                              if (_selectedMsgIds.isEmpty) _selectionMode = false;
+                            });
+                          },
                         );
                       },
                     );

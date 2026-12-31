@@ -643,12 +643,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   Widget groupAvatar;
                   if (gPhotoB64.isNotEmpty) {
                     try {
-                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: gPhotoB64, size: 58, bubbleColor: const Color(0xFFF27624));
+                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: gPhotoB64, size: 68, bubbleColor: const Color(0xFFF27624));
                     } catch (_) {
-                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 58, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
+                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 68, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
                     }
                   } else {
-                    groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 58, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
+                    groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 68, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
                   }
 
                   return ListTile(

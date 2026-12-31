@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
@@ -54,6 +56,11 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   Timer? _recordTimer;
   String? _playingMsgId;
   final Set<String> _notifiedMsgIds = {};
+  final Set<String> _selectedGroupMsgIds = <String>{};
+  final Set<String> _hiddenGroupMsgIds = <String>{};
+  final Map<String, Map<String, dynamic>> _deletedGroupMsgs = <String, Map<String, dynamic>>{};
+  final Map<String, Map<String, dynamic>> _editedGroupMsgs = <String, Map<String, dynamic>>{};
+  final Map<String, Map<String, dynamic>> _latestGroupMsgMap = <String, Map<String, dynamic>>{};
   bool _initializedStream = false;
 
   bool _showMoreMenu = false;
@@ -158,12 +165,27 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     }
   }
 
+  Future<String> _compressToHddSilently(String srcPath, {required bool isVideo}) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final ext = isVideo ? 'mp4' : 'jpg';
+      final dest = '${dir.path}/tau_grp_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final f = File(srcPath);
+      if (await f.exists()) {
+        await f.copy(dest);
+        return dest;
+      }
+    } catch (_) {}
+    return srcPath;
+  }
+
   Future<void> _sendPhoto() async {
     setState(() => _showMoreMenu = false);
     try {
       final picked = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800, imageQuality: 72);
       if (picked == null) return;
-      final bytes = await File(picked.path).readAsBytes();
+      final hddPath = await _compressToHddSilently(picked.path, isVideo: false);
+      final bytes = await File(hddPath).readAsBytes();
       await _chatService.sendGroupMessage(groupId: widget.groupId, senderName: widget.myName, text: 'Foto', mediaType: 'photo', mediaBase64: base64Encode(bytes), mediaName: picked.name);
       _scrollToBottom(force: true);
     } catch (e) {
@@ -177,7 +199,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     try {
       final picked = await _picker.pickVideo(source: ImageSource.gallery, maxDuration: const Duration(seconds: 30));
       if (picked == null) return;
-      final bytes = await File(picked.path).readAsBytes();
+      final hddPath = await _compressToHddSilently(picked.path, isVideo: true);
+      final bytes = await File(hddPath).readAsBytes();
       if (bytes.lengthInBytes > 2500000) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran video terlalu besar (maks. ~2.5 MB).')));
@@ -211,6 +234,131 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal mengirim file: $e')));
     }
+  }
+
+
+  bool get _isGroupSelectionMode => _selectedGroupMsgIds.isNotEmpty;
+
+  void _toggleGroupSelect(String msgId) {
+    if (msgId.trim().isEmpty) return;
+    setState(() {
+      if (!_selectedGroupMsgIds.remove(msgId)) {
+        _selectedGroupMsgIds.add(msgId);
+      }
+    });
+  }
+
+  bool _canEditSingleGroupMessage() {
+    if (_selectedGroupMsgIds.length != 1) return false;
+    final id = _selectedGroupMsgIds.first;
+    final m = _latestGroupMsgMap[id];
+    if (m == null) return false;
+    if ((m['senderUid'] ?? '').toString() != _chatService.currentUid) return false;
+    if (_deletedGroupMsgs.containsKey(id)) return false;
+    final rawTs = m['timestampMs'] ?? m['timestamp'] ?? m['createdAt'];
+    int ts = 0;
+    if (rawTs is int) ts = rawTs > 9999999999 ? rawTs : rawTs * 1000;
+    if (rawTs is String) ts = int.tryParse(rawTs) ?? 0;
+    if (ts <= 0) return true;
+    return DateTime.now().millisecondsSinceEpoch - ts < 60 * 1000;
+  }
+
+  Future<void> _editSelectedGroupMessage() async {
+    if (!_canEditSingleGroupMessage()) return;
+    final id = _selectedGroupMsgIds.first;
+    final current = (_editedGroupMsgs[id]?['text'] ?? _latestGroupMsgMap[id]?['text'] ?? '').toString();
+    final ctrl = TextEditingController(text: current);
+    final nextText = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Pesan'),
+        content: TextField(controller: ctrl, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Simpan')),
+        ],
+      ),
+    );
+    if (nextText == null || nextText.isEmpty) return;
+    setState(() {
+      _editedGroupMsgs[id] = {'text': nextText, 'isEdited': true};
+      _selectedGroupMsgIds.clear();
+    });
+  }
+
+  Future<void> _deleteSelectedGroupMessages() async {
+    final myUid = _chatService.currentUid;
+    setState(() {
+      for (final id in _selectedGroupMsgIds) {
+        final m = _latestGroupMsgMap[id];
+        final isMe = m != null && (m['senderUid'] ?? '').toString() == myUid;
+        if (isMe) {
+          _deletedGroupMsgs[id] = {'isDeletedForEveryone': true};
+        } else {
+          _hiddenGroupMsgIds.add(id);
+        }
+      }
+      _selectedGroupMsgIds.clear();
+    });
+  }
+
+  Future<void> _sendGroupLocation() async {
+    setState(() => _showMoreMenu = false);
+    LocationPermission perm = await Geolocator.checkPermission();
+    if (perm == LocationPermission.denied) {
+      perm = await Geolocator.requestPermission();
+    }
+    if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Izin lokasi diperlukan untuk mengirim lokasi saat ini.')),
+      );
+      return;
+    }
+    final pos = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
+    await _chatService.sendGroupMessage(
+      groupId: widget.groupId,
+      senderName: widget.myName,
+      text: 'Lokasi: ${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}',
+    );
+    _scrollToBottom(force: true);
+  }
+
+  Future<void> _sendGroupContact() async {
+    setState(() => _showMoreMenu = false);
+    final contacts = await _localStore.streamContactsMaster().first;
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Kirim Kontak'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: contacts.length,
+            itemBuilder: (_, i) {
+              final c = contacts[i];
+              final name = (c['name'] ?? 'Kontak').toString();
+              final pin = (c['pin'] ?? '').toString();
+              return ListTile(
+                title: Text(name),
+                subtitle: Text(pin.isNotEmpty ? 'PIN: $pin' : 'Kontak tau'),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  await _chatService.sendGroupMessage(
+                    groupId: widget.groupId,
+                    senderName: widget.myName,
+                    text: 'Kontak: $name${pin.isNotEmpty ? ' ($pin)' : ''}',
+                  );
+                  _scrollToBottom(force: true);
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _sendPing() async {
@@ -464,6 +612,164 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     );
   }
 
+
+  void _showMemberProfileWithoutUid(String name, String pin, String statusText) {
+    final isDark = appThemeService.isDarkMode;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: isDark ? const Color(0xFF1A2028) : Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+      builder: (_) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  TauBubbleAvatar(name: name, photoBase64: '', size: 54),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                        if (pin.isNotEmpty)
+                          Text('PIN: $pin', style: const TextStyle(fontSize: 12, color: Color(0xFF0098DA))),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text('Status: $statusText', style: const TextStyle(fontSize: 13)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openGroupNameMembersPage() {
+    final isDark = appThemeService.isDarkMode;
+    final myUid = _chatService.currentUid;
+    final amIAdmin = _groupOwnerUid == myUid || _groupAdmins[myUid] == true;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => Scaffold(
+          appBar: AppBar(
+            title: Text(_groupName, maxLines: 1, overflow: TextOverflow.ellipsis),
+            actions: [
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert_rounded),
+                tooltip: 'Menu Grup',
+                onSelected: (val) {
+                  Navigator.pop(ctx);
+                  if (val == 'edit_name') _editGroupNameDialog();
+                  if (val == 'edit_desc') _editGroupDescDialog();
+                  if (val == 'photo') _changeGroupPhoto();
+                  if (val == 'add_contact') _addMemberFromContactsSheet();
+                  if (val == 'add_pin') _addMemberByPinDialog();
+                  if (val == 'manage') _manageMembersSheet();
+                  if (val == 'delete') _confirmDeleteGroup();
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'edit_name', child: Text('Edit Nama Grup')),
+                  const PopupMenuItem(value: 'edit_desc', child: Text('Edit Deskripsi Grup')),
+                  const PopupMenuItem(value: 'photo', child: Text('Ganti Foto Grup')),
+                  const PopupMenuItem(value: 'add_contact', child: Text('Tambah Anggota dari Kontak')),
+                  const PopupMenuItem(value: 'add_pin', child: Text('Tambah Anggota (via PIN)')),
+                  const PopupMenuItem(value: 'manage', child: Text('Kelola Anggota & Admin')),
+                  const PopupMenuItem(value: 'delete', child: Text('Hapus Grup', style: TextStyle(color: Colors.redAccent))),
+                ],
+              ),
+            ],
+          ),
+          body: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                color: isDark ? const Color(0xFF141C26) : const Color(0xFFF8FAFC),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_groupName, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                    if (_groupDesc.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(_groupDesc, style: TextStyle(fontSize: 13, color: isDark ? Colors.white70 : Colors.black54)),
+                    ],
+                    const SizedBox(height: 8),
+                    const Text('Daftar Anggota Grup', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF0098DA))),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: StreamBuilder<Map<String, dynamic>?>(
+                  stream: _chatService.streamGroupById(widget.groupId),
+                  builder: (context, snapshot) {
+                    final gData = snapshot.data;
+                    final ownerUid = (gData?['ownerUid'] ?? _groupOwnerUid).toString().trim();
+                    final adminsMap = gData?['admins'] is Map ? Map<String, dynamic>.from(gData!['admins'] as Map) : _groupAdmins;
+                    final membersMap = gData?['members'] is Map ? Map<String, dynamic>.from(gData!['members'] as Map) : _groupMembers;
+                    final memberUids = membersMap.entries.where((e) => e.value == true).map((e) => e.key.toString().trim()).where((u) => u.isNotEmpty).toList();
+                    if (memberUids.isEmpty) {
+                      return const Center(child: Text('Belum ada anggota terdaftar.'));
+                    }
+                    return ListView.builder(
+                      itemCount: memberUids.length,
+                      itemBuilder: (context, index) {
+                        final mUid = memberUids[index];
+                        final isOwner = mUid == ownerUid;
+                        final isAdmin = isOwner || adminsMap[mUid] == true;
+                        final isMe = mUid == myUid;
+                        return FutureBuilder<Map<String, dynamic>?>(
+                          future: _chatService.getUserByUid(mUid),
+                          builder: (context, uSnap) {
+                            final uData = uSnap.data;
+                            final uName = (uData?['name'] ?? (isMe ? (widget.myName ?? 'Saya') : 'Anggota')).toString();
+                            final uPin = (uData?['pin'] ?? '').toString();
+                            final uStatus = (uData?['statusMessage'] ?? 'Aktif di tau').toString();
+                            return ListTile(
+                              leading: TauBubbleAvatar(name: uName, photoBase64: '', size: 46),
+                              title: Text(isMe ? '$uName (Anda)' : uName, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: Text(isOwner ? 'Owner' : (isAdmin ? 'Admin' : 'Anggota')),
+                              onTap: () => _showMemberProfileWithoutUid(uName, uPin, uStatus),
+                              trailing: (!isOwner && amIAdmin)
+                                  ? PopupMenuButton<String>(
+                                      onSelected: (action) async {
+                                        if (action == 'toggle_admin') {
+                                          await _chatService.setGroupMemberAdmin(groupId: widget.groupId, memberUid: mUid, isAdmin: !isAdmin);
+                                        } else if (action == 'remove') {
+                                          await _chatService.removeGroupMember(groupId: widget.groupId, memberUid: mUid);
+                                        }
+                                      },
+                                      itemBuilder: (_) => [
+                                        PopupMenuItem(value: 'toggle_admin', child: Text(isAdmin ? 'Lepas Status Admin' : 'Jadikan Admin')),
+                                        const PopupMenuItem(value: 'remove', child: Text('Hapus dari Grup', style: TextStyle(color: Colors.redAccent))),
+                                      ],
+                                    )
+                                  : null,
+                            );
+                          },
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openGroupInfoSheet() {
     final isDark = appThemeService.isDarkMode;
     final photoBytes = _tryDecodeBase64(_groupPhotoBase64);
@@ -526,12 +832,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: double.infinity,
-              decoration: BoxDecoration(color: const Color(0xFFF27624), borderRadius: BorderRadius.circular(10)),
-              child: InkWell(borderRadius: BorderRadius.circular(10), onTap: _sendPing, child: const Padding(padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Row(children: [Icon(Icons.notifications_active_rounded, color: Colors.white, size: 20), SizedBox(width: 10), Text('PING!!!', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14))]))),
-            ),
-            const SizedBox(height: 4),
             ListTile(dense: true, visualDensity: VisualDensity.compact, leading: Icon(Icons.photo_rounded, color: textCol, size: 20), title: Text('Foto', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)), onTap: _sendPhoto),
             ListTile(dense: true, visualDensity: VisualDensity.compact, leading: Icon(Icons.videocam_rounded, color: textCol, size: 20), title: Text('Video', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)), onTap: _sendVideo),
             ListTile(dense: true, visualDensity: VisualDensity.compact, leading: Icon(Icons.attach_file_rounded, color: textCol, size: 20), title: Text('File', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)), onTap: _sendFile),
@@ -566,7 +866,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       appBar: AppBar(
         title: InkWell(
           borderRadius: BorderRadius.circular(20),
-          onTap: _openGroupInfoSheet,
+          onTap: _openGroupNameMembersPage,
           child: Row(
             children: [
               TauBubbleAvatar(name: _groupName, photoBase64: _groupPhotoBase64, size: 36, fallbackIcon: const Icon(Icons.groups_rounded, color: Colors.white, size: 18)),
@@ -583,11 +883,41 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
             ],
           ),
         ),
-        actions: [
-          IconButton(icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded), tooltip: _isSearching ? 'Tutup Pencarian' : 'Cari Pesan', onPressed: () { setState(() { _isSearching = !_isSearching; if (!_isSearching) { _searchQuery = ''; _searchCtrl.clear(); } }); }),
-          IconButton(icon: const Icon(Icons.notifications_active_rounded, color: Color(0xFFF27624)), tooltip: 'PING!!! Grup', onPressed: _sendPing),
-          IconButton(icon: const Icon(Icons.more_vert_rounded), tooltip: 'Menu Grup', onPressed: _openGroupInfoSheet),
-        ],
+        leading: _isGroupSelectionMode
+            ? IconButton(
+                icon: const Icon(Icons.close_rounded),
+                onPressed: () => setState(() => _selectedGroupMsgIds.clear()),
+              )
+            : null,
+        actions: _isGroupSelectionMode
+            ? [
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onSelected: (val) async {
+                    if (val == 'delete') {
+                      await _deleteSelectedGroupMessages();
+                    } else if (val == 'copy') {
+                      final texts = _selectedGroupMsgIds
+                          .map((id) => (_editedGroupMsgs[id]?['text'] ?? _latestGroupMsgMap[id]?['text'] ?? '').toString())
+                          .where((t) => t.isNotEmpty)
+                          .join('\n');
+                      Clipboard.setData(ClipboardData(text: texts));
+                      setState(() => _selectedGroupMsgIds.clear());
+                    } else if (val == 'edit') {
+                      await _editSelectedGroupMessage();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'delete', child: Text('Hapus pesan')),
+                    const PopupMenuItem(value: 'copy', child: Text('Salin pesan')),
+                    if (_canEditSingleGroupMessage()) const PopupMenuItem(value: 'edit', child: Text('Edit pesan')),
+                  ],
+                ),
+              ]
+            : [
+                IconButton(icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded), tooltip: _isSearching ? 'Tutup Pencarian' : 'Cari Pesan', onPressed: () { setState(() { _isSearching = !_isSearching; if (!_isSearching) { _searchQuery = ''; _searchCtrl.clear(); } }); }),
+                IconButton(icon: const Icon(Icons.vibration_rounded, color: Color(0xFFF27624)), tooltip: 'PING!!! Grup', onPressed: _sendPing),
+              ],
       ),
       body: Column(
         children: [
@@ -671,8 +1001,32 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                             contentWidget = Text(text, style: TextStyle(color: Colors.white, fontWeight: isPing ? FontWeight.w900 : FontWeight.normal, fontSize: isPing ? 16 : 14));
                           }
 
+                          if (_hiddenGroupMsgIds.contains(msgId)) return const SizedBox.shrink();
+                          _latestGroupMsgMap[msgId] = m;
+                          final isDeleted = _deletedGroupMsgs.containsKey(msgId) || m['isDeletedForEveryone'] == true;
+                          final isEdited = _editedGroupMsgs.containsKey(msgId) || m['isEdited'] == true;
+                          final effectiveText = isDeleted
+                              ? 'pesan ini di hapus'
+                              : (_editedGroupMsgs[msgId]?['text']?.toString() ?? text);
+                          final isSelected = _selectedGroupMsgIds.contains(msgId);
+                          final isRead = m['isRead'] == true || (m['status'] ?? '').toString().toUpperCase() == 'R';
+                          final statusLabel = isRead ? 'R' : 'D';
+
+                          final displayWidget = isDeleted
+                              ? Text(effectiveText, style: const TextStyle(color: Colors.white60, fontStyle: FontStyle.italic))
+                              : contentWidget;
+
                           return InkWell(
-                            onTap: () { if (_showMoreMenu) setState(() => _showMoreMenu = false); },
+                            onLongPress: isDeleted ? null : () => _toggleGroupSelect(msgId),
+                            onTap: () {
+                              if (_showMoreMenu) {
+                                setState(() => _showMoreMenu = false);
+                                return;
+                              }
+                              if (_isGroupSelectionMode && !isDeleted) {
+                                _toggleGroupSelect(msgId);
+                              }
+                            },
                             child: Padding(
                               padding: const EdgeInsets.symmetric(vertical: 2),
                               child: Row(
@@ -683,15 +1037,58 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                                       margin: const EdgeInsets.only(bottom: 6),
                                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
-                                      decoration: BoxDecoration(color: isPing ? const Color(0xFFF27624) : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)), borderRadius: BorderRadius.circular(10)),
+                                      decoration: BoxDecoration(
+                                        color: isSelected
+                                            ? Colors.teal
+                                            : (isPing ? const Color(0xFFF27624) : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35))),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
                                         children: [
-                                          if (!isMe) Padding(padding: const EdgeInsets.only(bottom: 3), child: Text(senderName, style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 11, fontWeight: FontWeight.bold))),
-                                          contentWidget,
-                                          if (isMe && isPending) ...[
+                                          if (!isMe)
+                                            Padding(
+                                              padding: const EdgeInsets.only(bottom: 3),
+                                              child: GestureDetector(
+                                                onTap: () => _showMemberProfileWithoutUid(
+                                                  senderName,
+                                                  (m['senderPin'] ?? '').toString(),
+                                                  'Anggota grup',
+                                                ),
+                                                child: Text(senderName, style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 11, fontWeight: FontWeight.bold)),
+                                              ),
+                                            ),
+                                          displayWidget,
+                                          if (!isDeleted) ...[
                                             const SizedBox(height: 4),
-                                            const Text('PENDING', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.amberAccent)),
+                                            Builder(
+                                              builder: (_) {
+                                                final rawTs = m['timestampMs'] ?? m['timestamp'] ?? m['createdAt'];
+                                                int ts = 0;
+                                                if (rawTs is int) ts = rawTs > 9999999999 ? rawTs : rawTs * 1000;
+                                                if (rawTs is String) ts = int.tryParse(rawTs) ?? 0;
+                                                final dt = ts > 0 ? DateTime.fromMillisecondsSinceEpoch(ts).toLocal() : DateTime.now();
+                                                final clock = '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+                                                return Row(
+                                                  mainAxisSize: MainAxisSize.min,
+                                                  children: [
+                                                    if (isEdited)
+                                                      const Padding(
+                                                        padding: EdgeInsets.only(right: 6),
+                                                        child: Text('di edit', style: TextStyle(fontSize: 10, fontStyle: FontStyle.italic, color: Colors.white70)),
+                                                      ),
+                                                    Text(clock, style: const TextStyle(fontSize: 10, color: Colors.white60)),
+                                                    if (isMe) ...[
+                                                      const SizedBox(width: 5),
+                                                      Text(
+                                                        isPending ? 'D' : statusLabel,
+                                                        style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: isRead ? Colors.tealAccent : Colors.amberAccent),
+                                                      ),
+                                                    ],
+                                                  ],
+                                                );
+                                              },
+                                            ),
                                           ],
                                         ],
                                       ),

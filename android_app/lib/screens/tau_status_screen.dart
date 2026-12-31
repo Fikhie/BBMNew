@@ -314,12 +314,16 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
                           _loadingPrayer = true;
                         });
                         try {
-                          await _prayerService.downloadMonthSchedule(
+                          final monthMap = await _prayerService.downloadMonthSchedule(
                             cityName: selectedCity,
                             year: now.year,
                             month: now.month,
                           );
-                          await _syncPrayerSchedule(forceDownload: false);
+                          final dayKey = now.day.toString().padLeft(2, '0');
+                          if (monthMap.containsKey(dayKey) && mounted) {
+                            setState(() => _todayPrayer = Map<String, String>.from(monthMap[dayKey]!));
+                          }
+                          await _syncPrayerSchedule(forceDownload: true);
                           if (mounted && cityChanged) {
                             ScaffoldMessenger.of(this.context).showSnackBar(
                               SnackBar(content: Text('Jadwal 1 bulan $selectedCity disinkronkan offline.')),
