@@ -2,281 +2,394 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../main.dart';
 import '../services/firebase_chat_service.dart';
-import '../services/local_store_service.dart';
+import 'chat_screen.dart';
+import 'contact_requests_screen.dart';
 
 class ChatListTab extends StatefulWidget {
-  final FirebaseChatService chatService;
-  final void Function(Map<String, dynamic> contact) onOpenChat;
+  final VoidCallback? onOpenContactsTab;
 
-  const ChatListTab({
-    super.key,
-    required this.chatService,
-    required this.onOpenChat,
-  });
+  const ChatListTab({super.key, this.onOpenContactsTab});
 
   @override
   State<ChatListTab> createState() => _ChatListTabState();
 }
 
 class _ChatListTabState extends State<ChatListTab> {
-  final TextEditingController _searchController = TextEditingController();
-  final LocalStoreService _localStore = LocalStoreService.instance;
+  final FirebaseChatService _chatService = FirebaseChatService();
+  final TextEditingController _searchCtrl = TextEditingController();
+  final Set<String> _selectedUids = {};
+  String _searchQuery = '';
+  bool _isDeleting = false;
 
-  String _query = '';
-  bool _selectionMode = false;
-  final Set<String> _selectedUids = <String>{};
-
-  Map<String, Map<String, dynamic>> _masterByUid = <String, Map<String, dynamic>>{};
-  Map<String, Map<String, dynamic>> _masterByPin = <String, Map<String, dynamic>>{};
-
-  @override
-  void initState() {
-    super.initState();
-    _loadContactsOnce();
-  }
-
-  Future<void> _loadContactsOnce() async {
-    try {
-      final list = await _localStore.getContacts();
-      final byUid = <String, Map<String, dynamic>>{};
-      final byPin = <String, Map<String, dynamic>>{};
-      for (final c in list) {
-        final copy = Map<String, dynamic>.from(c);
-        final uid = (copy['uid'] ?? copy['peerUid'] ?? '').toString().trim();
-        final pin = _normPin((copy['pin'] ?? copy['peerPin'] ?? '').toString());
-        if (uid.isNotEmpty) byUid[uid] = copy;
-        if (pin.isNotEmpty) byPin[pin] = copy;
-      }
-      if (!mounted) return;
-      setState(() {
-        _masterByUid = byUid;
-        _masterByPin = byPin;
-      });
-    } catch (_) {}
-  }
+  bool get _isSelectionMode => _selectedUids.isNotEmpty;
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
-  String _normPin(String raw) => raw.replaceAll(RegExp(r'[^0-9A-Za-z]'), '').toUpperCase();
-
-  String _extractName(Map<String, dynamic>? m) {
-    if (m == null) return '';
-    for (final k in const ['name', 'displayName', 'username', 'peerName']) {
-      final v = (m[k] ?? '').toString().trim();
-      if (v.isNotEmpty) return v;
-    }
-    return '';
-  }
-
-  String _extractPhoto(Map<String, dynamic>? m) {
-    if (m == null) return '';
-    for (final k in const ['photoBase64', 'peerPhotoBase64', 'avatarBase64', 'photo', 'avatar']) {
-      final v = (m[k] ?? '').toString().trim();
-      if (v.isNotEmpty) return v;
-    }
-    return '';
-  }
-
-  Uint8List? _tryDecodeBase64(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    try {
-      final cleaned = trimmed.contains(',') ? trimmed.split(',').last.trim() : trimmed;
-      final normalized = cleaned.replaceAll(RegExp(r'\s+'), '');
-      return base64Decode(normalized);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  void _toggleSelection(String uid) {
+  void _toggleSelect(String uid) {
+    if (uid.trim().isEmpty || _isDeleting) return;
     setState(() {
       if (_selectedUids.contains(uid)) {
         _selectedUids.remove(uid);
-        if (_selectedUids.isEmpty) _selectionMode = false;
       } else {
-        _selectionMode = true;
         _selectedUids.add(uid);
       }
     });
   }
 
-  Future<void> _deleteSelectedChatsOnly() async {
+  void _clearSelection() {
     if (_selectedUids.isEmpty) return;
-    final targets = List<String>.from(_selectedUids);
-    await widget.chatService.hideChatPeers(targets);
-    if (!mounted) return;
     setState(() {
       _selectedUids.clear();
-      _selectionMode = false;
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('${targets.length} chat dihapus (kontak tetap ada).')),
-    );
   }
 
-  Map<String, dynamic>? _matchMaster(String uid, String pin) {
-    if (uid.isNotEmpty && _masterByUid.containsKey(uid)) {
-      return _masterByUid[uid];
+  Future<void> _deleteSelectedChats() async {
+    if (_selectedUids.isEmpty || _isDeleting) return;
+    final uids = _selectedUids.toList();
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Hapus Chat'),
+        content: Text('Hapus ${uids.length} percakapan terpilih dari daftar chat?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() => _isDeleting = true);
+    try {
+      await _chatService.deleteMultipleChats(uids);
+      if (!mounted) return;
+      _clearSelection();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${uids.length} chat berhasil dihapus.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menghapus chat: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isDeleting = false);
     }
-    final norm = _normPin(pin);
-    if (norm.isNotEmpty && _masterByPin.containsKey(norm)) {
-      return _masterByPin[norm];
+  }
+
+  Uint8List? _tryDecodeBase64(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final cleaned = raw.contains(',') ? raw.split(',').last.trim() : raw.trim();
+      return base64Decode(cleaned);
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
   @override
   Widget build(BuildContext context) {
+    final isDark = appThemeService.isDarkMode;
+
     return Column(
       children: [
-        if (_selectionMode)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: TextField(
+            controller: _searchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Cari chat atau PIN...',
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              suffixIcon: _searchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        setState(() => _searchQuery = '');
+                      },
+                    )
+                  : null,
+              isDense: true,
+              filled: true,
+              fillColor: isDark ? const Color(0xFF161C24) : const Color(0xFFF1F5F9),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(22),
+                borderSide: BorderSide.none,
+              ),
+            ),
+            onChanged: (val) => setState(() => _searchQuery = val.trim().toLowerCase()),
+          ),
+        ),
+        StreamBuilder<List<Map<String, dynamic>>>(
+          stream: _chatService.streamIncomingContactRequests(),
+          builder: (context, reqSnap) {
+            final pendingCount = (reqSnap.data ?? const <Map<String, dynamic>>[]).length;
+            if (pendingCount <= 0) return const SizedBox.shrink();
+            return Container(
+              margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF27624).withOpacity(0.14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFF27624).withOpacity(0.45)),
+              ),
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFFF27624)),
+                title: Text(
+                  '$pendingCount permintaan kontak menunggu',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+                subtitle: const Text('Ketuk untuk terima, tolak, atau lewati.', style: TextStyle(fontSize: 11)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ContactRequestsScreen()),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+        if (_isSelectionMode)
           Container(
-            color: const Color(0xFF172230),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            color: isDark ? const Color(0xFF1D2633) : const Color(0xFFE6F4FA),
             child: Row(
               children: [
                 IconButton(
-                  icon: const Icon(Icons.close, color: Colors.white),
-                  onPressed: () => setState(() {
-                    _selectedUids.clear();
-                    _selectionMode = false;
-                  }),
+                  icon: const Icon(Icons.close_rounded),
+                  tooltip: 'Batal pilih',
+                  onPressed: _isDeleting ? null : _clearSelection,
                 ),
-                Text('${_selectedUids.length} dipilih', style: const TextStyle(color: Colors.white)),
-                const Spacer(),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '${_selectedUids.length} chat dipilih',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
                 TextButton.icon(
-                  onPressed: _deleteSelectedChatsOnly,
-                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                  onPressed: _isDeleting ? null : _deleteSelectedChats,
+                  icon: _isDeleting
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.delete_rounded, color: Colors.redAccent),
                   label: const Text('Hapus', style: TextStyle(color: Colors.redAccent)),
                 ),
               ],
             ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-            child: TextField(
-              controller: _searchController,
-              onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
-              decoration: InputDecoration(
-                hintText: 'Cari nama atau PIN...',
-                prefixIcon: const Icon(Icons.search),
-                isDense: true,
-                filled: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
           ),
         Expanded(
           child: StreamBuilder<List<Map<String, dynamic>>>(
-            stream: widget.chatService.streamChatList(),
+            stream: _chatService.streamChatList(),
             builder: (context, snapshot) {
-              final rawItems = snapshot.data ?? const <Map<String, dynamic>>[];
-
-              final enriched = rawItems.map((item) {
-                final uid = (item['peerUid'] ?? item['uid'] ?? '').toString().trim();
-                final basePin = (item['peerPin'] ?? item['pin'] ?? '').toString().trim();
-                final baseName = _extractName(item).isNotEmpty ? _extractName(item) : 'Pengguna';
-                final basePhoto = _extractPhoto(item);
-
-                final master = _matchMaster(uid, basePin);
-                final masterName = _extractName(master);
-                final masterPin = (master?['pin'] ?? '').toString().trim();
-                final masterPhoto = _extractPhoto(master);
-                final masterMood = (master?['statusMessage'] ?? master?['mood'] ?? '').toString().trim();
-
-                final name = masterName.isNotEmpty ? masterName : baseName;
-                final pin = masterPin.isNotEmpty ? masterPin : basePin;
-                final photo = masterPhoto.isNotEmpty ? masterPhoto : basePhoto;
-
-                return <String, dynamic>{
-                  ...item,
-                  'uid': uid,
-                  'peerUid': uid,
-                  'name': name,
-                  'peerName': name,
-                  'pin': pin,
-                  'peerPin': pin,
-                  'photoBase64': photo,
-                  'peerPhotoBase64': photo,
-                  if (masterMood.isNotEmpty) 'statusMessage': masterMood,
-                };
-              }).where((row) {
-                if (_query.isEmpty) return true;
-                final name = (row['name'] ?? '').toString().toLowerCase();
-                final pin = (row['pin'] ?? '').toString().toLowerCase();
-                return name.contains(_query) || pin.contains(_query);
-              }).toList();
-
-              if (enriched.isEmpty) {
-                return ListView(
-                  physics: const ClampingScrollPhysics(),
-                  children: const [
-                    SizedBox(height: 180),
-                    Center(child: Text('Belum ada percakapan.')),
-                  ],
+              if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (snapshot.hasError) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      'Gagal memuat daftar chat: ${snapshot.error}',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
                 );
               }
 
-              return ListView.separated(
-                physics: const ClampingScrollPhysics(),
-                itemCount: enriched.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
+              final allChats = snapshot.data ?? const <Map<String, dynamic>>[];
+              final chats = _searchQuery.isEmpty
+                  ? allChats
+                  : allChats.where((c) {
+                      final name = (c['name'] ?? '').toString().toLowerCase();
+                      final pin = (c['pin'] ?? '').toString().toLowerCase();
+                      return name.contains(_searchQuery) || pin.contains(_searchQuery);
+                    }).toList();
+
+              if (chats.isEmpty) {
+                return Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.chat_bubble_outline_rounded,
+                          size: 52,
+                          color: isDark ? Colors.white38 : Colors.black38,
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          _searchQuery.isEmpty ? 'Belum ada percakapan aktif.' : 'Tidak ada chat yang cocok.',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        if (_searchQuery.isEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            'Tambahkan kontak lewat PIN atau mulai chat dari tab Kontak.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? Colors.white60 : Colors.black54,
+                            ),
+                          ),
+                          if (widget.onOpenContactsTab != null) ...[
+                            const SizedBox(height: 14),
+                            ElevatedButton.icon(
+                              onPressed: widget.onOpenContactsTab,
+                              icon: const Icon(Icons.contacts_rounded, size: 18),
+                              label: const Text('Buka Kontak'),
+                            ),
+                          ],
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }
+
+              return ListView.builder(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                itemCount: chats.length,
                 itemBuilder: (context, index) {
-                  final row = enriched[index];
-                  final uid = (row['uid'] ?? '').toString();
-                  final name = (row['name'] ?? 'Pengguna').toString();
-                  final pin = (row['pin'] ?? '').toString();
-                  final photoRaw = (row['photoBase64'] ?? '').toString();
-                  final lastMsg = (row['lastMessage'] ?? '').toString();
-                  final isSelected = _selectedUids.contains(uid);
+                  final c = chats[index];
+                  final uid = (c['uid'] ?? '').toString().trim();
+                  final name = (c['name'] ?? 'Pengguna tau').toString().trim();
+                  final pin = (c['pin'] ?? '').toString().trim();
+                  final photoRaw = (c['photoBase64'] ?? '').toString().trim();
                   final photoBytes = _tryDecodeBase64(photoRaw);
-                  final initial = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : 'T';
+                  final isSelected = _selectedUids.contains(uid);
+                  final initial = name.isNotEmpty ? name[0].toUpperCase() : 'T';
 
                   return ListTile(
                     selected: isSelected,
-                    selectedTileColor: const Color(0xFF0098DA).withOpacity(0.14),
-                    leading: CircleAvatar(
-                      backgroundColor: const Color(0xFF0098DA),
-                      backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
-                      child: photoBytes == null
-                          ? Text(
-                              initial,
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                            )
-                          : null,
+                    selectedTileColor: const Color(0xFF0098DA).withOpacity(0.12),
+                    onLongPress: () => _toggleSelect(uid),
+                    onTap: () {
+                      if (_isSelectionMode) {
+                        _toggleSelect(uid);
+                        return;
+                      }
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ChatScreen(
+                            peerUid: uid,
+                            peerName: name.isEmpty ? 'Pengguna tau' : name,
+                            peerPin: pin,
+                            peerPhotoBase64: photoRaw,
+                          ),
+                        ),
+                      );
+                    },
+                    leading: Stack(
+                      children: [
+                        CircleAvatar(
+                          radius: 24,
+                          backgroundColor: const Color(0xFF0098DA),
+                          backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
+                          child: photoBytes == null
+                              ? Text(
+                                  initial,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                )
+                              : null,
+                        ),
+                        if (_isSelectionMode)
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: Icon(
+                              isSelected ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                              size: 20,
+                              color: isSelected ? const Color(0xFF0098DA) : Colors.grey,
+                            ),
+                          ),
+                      ],
                     ),
                     title: Text(
-                      name,
+                      name.isEmpty ? 'Pengguna tau' : name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
-                    subtitle: Text(
-                      lastMsg.isNotEmpty ? lastMsg : 'PIN: $pin',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                    subtitle: StreamBuilder<Map<String, dynamic>?>(
+                      stream: _chatService.streamChatSummary(uid),
+                      builder: (context, sumSnap) {
+                        final summary = sumSnap.data;
+                        final lastMsg = (summary?['lastMessage'] ?? '').toString().trim();
+                        final isSentByMe = summary?['isSentByMe'] == true;
+                        final status = (summary?['status'] ?? '').toString().toUpperCase();
+                        final isRead = summary?['isRead'] == true;
+
+                        if (lastMsg.isEmpty) {
+                          return Text(
+                            pin.isNotEmpty ? 'PIN: $pin' : 'Ketuk untuk mulai chat',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          );
+                        }
+
+                        return Row(
+                          children: [
+                            if (isSentByMe && status.isNotEmpty) ...[
+                              Text(
+                                '$status ',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  color: isRead ? const Color(0xFF10B981) : Colors.blueGrey,
+                                ),
+                              ),
+                            ],
+                            Expanded(
+                              child: Text(
+                                lastMsg,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        );
+                      },
                     ),
-                    trailing: isSelected
-                        ? const Icon(Icons.check_circle, color: Color(0xFF0098DA))
+                    trailing: pin.isNotEmpty
+                        ? Text(
+                            pin,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isDark ? Colors.white54 : Colors.black45,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          )
                         : null,
-                    onLongPress: () => _toggleSelection(uid),
-                    onTap: () {
-                      if (_selectionMode) {
-                        _toggleSelection(uid);
-                      } else {
-                        widget.onOpenChat(row);
-                      }
-                    },
                   );
                 },
               );

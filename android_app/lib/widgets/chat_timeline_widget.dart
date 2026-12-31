@@ -130,7 +130,7 @@ class ChatTimelineEntry {
   }
 }
 
-class ChatChronologicalTimeline extends StatelessWidget {
+class ChatChronologicalTimeline extends StatefulWidget {
   final List<ChatTimelineEntry> entries;
   final Set<String> selectedIds;
   final void Function(ChatTimelineEntry entry)? onLongPressEntry;
@@ -146,6 +146,40 @@ class ChatChronologicalTimeline extends StatelessWidget {
     this.onTapCallEntry,
   });
 
+  @override
+  State<ChatChronologicalTimeline> createState() => _ChatChronologicalTimelineState();
+}
+
+class _ChatChronologicalTimelineState extends State<ChatChronologicalTimeline> {
+  final ScrollController _scrollCtrl = ScrollController();
+  int _lastCount = 0;
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToBottom({bool jump = false}) {
+    void run() {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      final maxExtent = _scrollCtrl.position.maxScrollExtent;
+      if (jump) {
+        _scrollCtrl.jumpTo(maxExtent);
+      } else {
+        _scrollCtrl.animateTo(
+          maxExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      run();
+      Future.delayed(const Duration(milliseconds: 80), run);
+    });
+  }
+
   String _formatClock(int timestampMs) {
     final dt = DateTime.fromMillisecondsSinceEpoch(timestampMs).toLocal();
     return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
@@ -153,17 +187,25 @@ class ChatChronologicalTimeline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sorted = List<ChatTimelineEntry>.from(entries)
+    final sorted = List<ChatTimelineEntry>.from(widget.entries)
       ..sort((a, b) {
         final cmp = a.timestampMs.compareTo(b.timestampMs);
         return cmp != 0 ? cmp : a.id.compareTo(b.id);
       });
 
     if (sorted.isEmpty) {
+      _lastCount = 0;
       return const Center(child: Text('Belum ada pesan atau riwayat panggilan.', style: TextStyle(color: Colors.white54)));
     }
 
+    if (sorted.length != _lastCount) {
+      final isFirst = _lastCount == 0;
+      _lastCount = sorted.length;
+      _scrollToBottom(jump: isFirst);
+    }
+
     return ListView.builder(
+      controller: _scrollCtrl,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       itemCount: sorted.length,
       itemBuilder: (context, index) {
@@ -175,7 +217,7 @@ class ChatChronologicalTimeline extends StatelessWidget {
           final color = isMissed ? Colors.redAccent : Colors.tealAccent;
           return Center(
             child: InkWell(
-              onTap: onTapCallEntry != null ? () => onTapCallEntry!(item) : null,
+              onTap: widget.onTapCallEntry != null ? () => widget.onTapCallEntry!(item) : null,
               child: Container(
                 margin: const EdgeInsets.symmetric(vertical: 5),
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -200,12 +242,12 @@ class ChatChronologicalTimeline extends StatelessWidget {
           );
         }
 
-        final selected = selectedIds.contains(item.id);
+        final selected = widget.selectedIds.contains(item.id);
         final canSelect = !item.isDeletedForEveryone;
 
         return GestureDetector(
-          onLongPress: canSelect && onLongPressEntry != null ? () => onLongPressEntry!(item) : null,
-          onTap: onTapEntry != null ? () => onTapEntry!(item) : null,
+          onLongPress: canSelect && widget.onLongPressEntry != null ? () => widget.onLongPressEntry!(item) : null,
+          onTap: widget.onTapEntry != null ? () => widget.onTapEntry!(item) : null,
           child: Align(
             alignment: item.isMine ? Alignment.centerRight : Alignment.centerLeft,
             child: Container(
