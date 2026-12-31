@@ -33,6 +33,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final AuthService _authService = AuthService();
   final SoundService _soundService = SoundService();
   final ImagePicker _picker = ImagePicker();
+  final TextEditingController _groupSearchCtrl = TextEditingController();
+  String _groupSearchQuery = '';
 
   int _selectedIndex = 0;
   String _myName = 'Pengguna tau';
@@ -566,79 +568,127 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildGroupTab() {
-    return StreamBuilder<List<Map<String, dynamic>>>(
-      stream: _chatService.streamGroups(),
-      builder: (context, snapshot) {
-        final groups = snapshot.data ?? [];
-        if (groups.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Anda belum terdaftar sebagai anggota grup manapun.'),
-                const SizedBox(height: 10),
-                ElevatedButton.icon(
-                  onPressed: _showCreateGroupDialog,
-                  icon: const Icon(Icons.group_add_rounded),
-                  label: const Text('Buat Grup'),
-                ),
-              ],
-            ),
-          );
-        }
-        return ListView.separated(
-          itemCount: groups.length,
-          separatorBuilder: (_, __) => const Divider(height: 1),
-          itemBuilder: (context, index) {
-            final g = groups[index];
-            final gId = (g['id'] ?? '').toString();
-            final gName = (g['name'] ?? 'Grup tau').toString();
-            final gPhotoB64 = (g['photoBase64'] ?? '').toString();
-            final lastMsg = (g['lastMessage'] ?? 'Belum ada pesan').toString();
-            final isAdmin = _chatService.isGroupAdminMap(g, _chatService.currentUid);
-
-            Widget groupAvatar;
-            if (gPhotoB64.isNotEmpty) {
-              try {
-                groupAvatar = CircleAvatar(radius: 22, backgroundImage: MemoryImage(base64Decode(gPhotoB64)));
-              } catch (_) {
-                groupAvatar = const CircleAvatar(radius: 22, backgroundColor: Color(0xFFF27624), child: Icon(Icons.groups_2_rounded, color: Colors.white));
-              }
-            } else {
-              groupAvatar = const CircleAvatar(radius: 22, backgroundColor: Color(0xFFF27624), child: Icon(Icons.groups_2_rounded, color: Colors.white));
-            }
-
-            return ListTile(
-              leading: groupAvatar,
-              title: Row(
-                children: [
-                  Flexible(child: Text(gName, style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
-                  if (isAdmin) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0098DA).withOpacity(0.16),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(color: const Color(0xFF0098DA)),
-                      ),
-                      child: const Text('Admin', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF0098DA))),
-                    ),
-                  ],
-                ],
+    final isDark = appThemeService.isDarkMode;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: TextField(
+            controller: _groupSearchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Cari grup...',
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              suffixIcon: _groupSearchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () {
+                        _groupSearchCtrl.clear();
+                        setState(() => _groupSearchQuery = '');
+                      },
+                    )
+                  : null,
+              isDense: true,
+              filled: true,
+              fillColor: isDark ? const Color(0xFF161C24) : const Color(0xFFF1F5F9),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(22),
+                borderSide: BorderSide.none,
               ),
-              subtitle: Text(lastMsg, maxLines: 1, overflow: TextOverflow.ellipsis),
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => GroupChatScreen(groupId: gId, groupName: gName, myName: _myName)),
+            ),
+            onChanged: (val) => setState(() => _groupSearchQuery = val.trim().toLowerCase()),
+          ),
+        ),
+        Expanded(
+          child: StreamBuilder<List<Map<String, dynamic>>>(
+            stream: _chatService.streamGroups(),
+            builder: (context, snapshot) {
+              final allGroups = snapshot.data ?? [];
+              final groups = _groupSearchQuery.isEmpty
+                  ? allGroups
+                  : allGroups.where((g) {
+                      final name = (g['name'] ?? '').toString().toLowerCase();
+                      final lastMsg = (g['lastMessage'] ?? '').toString().toLowerCase();
+                      return name.contains(_groupSearchQuery) || lastMsg.contains(_groupSearchQuery);
+                    }).toList();
+
+              if (groups.isEmpty) {
+                return Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _groupSearchQuery.isEmpty
+                            ? 'Anda belum terdaftar sebagai anggota grup manapun.'
+                            : 'Tidak ada grup yang cocok.',
+                      ),
+                      if (_groupSearchQuery.isEmpty) ...[
+                        const SizedBox(height: 10),
+                        ElevatedButton.icon(
+                          onPressed: _showCreateGroupDialog,
+                          icon: const Icon(Icons.group_add_rounded),
+                          label: const Text('Buat Grup'),
+                        ),
+                      ],
+                    ],
+                  ),
                 );
-              },
-            );
-          },
-        );
-      },
+              }
+              return ListView.builder(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                itemCount: groups.length,
+                itemBuilder: (context, index) {
+                  final g = groups[index];
+                  final gId = (g['id'] ?? '').toString();
+                  final gName = (g['name'] ?? 'Grup tau').toString();
+                  final gPhotoB64 = (g['photoBase64'] ?? '').toString();
+                  final lastMsg = (g['lastMessage'] ?? 'Belum ada pesan').toString();
+                  final isAdmin = _chatService.isGroupAdminMap(g, _chatService.currentUid);
+
+                  Widget groupAvatar;
+                  if (gPhotoB64.isNotEmpty) {
+                    try {
+                      groupAvatar = CircleAvatar(radius: 22, backgroundImage: MemoryImage(base64Decode(gPhotoB64)));
+                    } catch (_) {
+                      groupAvatar = const CircleAvatar(radius: 22, backgroundColor: Color(0xFFF27624), child: Icon(Icons.groups_2_rounded, color: Colors.white));
+                    }
+                  } else {
+                    groupAvatar = const CircleAvatar(radius: 22, backgroundColor: Color(0xFFF27624), child: Icon(Icons.groups_2_rounded, color: Colors.white));
+                  }
+
+                  return ListTile(
+                    leading: groupAvatar,
+                    title: Row(
+                      children: [
+                        Flexible(child: Text(gName, style: const TextStyle(fontWeight: FontWeight.bold), overflow: TextOverflow.ellipsis)),
+                        if (isAdmin) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0098DA).withOpacity(0.16),
+                              borderRadius: BorderRadius.circular(5),
+                              border: Border.all(color: const Color(0xFF0098DA)),
+                            ),
+                            child: const Text('Admin', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF0098DA))),
+                          ),
+                        ],
+                      ],
+                    ),
+                    subtitle: Text(lastMsg, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(builder: (_) => GroupChatScreen(groupId: gId, groupName: gName, myName: _myName)),
+                      );
+                    },
+                  );
+                },
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 
@@ -783,6 +833,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _groupSearchCtrl.dispose();
     _callSub?.cancel();
     _reqNotifySub?.cancel();
     _notifTapSub?.cancel();

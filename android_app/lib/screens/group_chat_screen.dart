@@ -561,6 +561,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     final photoBytes = _tryDecodeBase64(_groupPhotoBase64);
 
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       appBar: AppBar(
         title: InkWell(
           borderRadius: BorderRadius.circular(20),
@@ -728,35 +729,38 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Text('Merekam voice grup... ${_recordSec}s (tekan ikon mic lagi untuk kirim)', style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600)),
             ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            color: inputBarBg,
-            child: Row(
-              children: [
-                IconButton(icon: const Icon(Icons.attach_file_rounded), color: const Color(0xFF0098DA), tooltip: 'Lampiran', onPressed: () { FocusScope.of(context).unfocus(); setState(() => _showMoreMenu = !_showMoreMenu); }),
-                Expanded(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(color: isDark ? const Color(0xFF12161C) : const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(24)),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _msgCtrl,
-                            textInputAction: TextInputAction.send,
-                            onTap: () { if (_showMoreMenu) setState(() => _showMoreMenu = false); },
-                            onSubmitted: (_) => _sendText(),
-                            decoration: const InputDecoration(hintText: 'Tulis pesan grup...', border: InputBorder.none),
+          SafeArea(
+            top: false,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              color: inputBarBg,
+              child: Row(
+                children: [
+                  IconButton(icon: const Icon(Icons.attach_file_rounded), color: const Color(0xFF0098DA), tooltip: 'Lampiran', onPressed: () { FocusScope.of(context).unfocus(); setState(() => _showMoreMenu = !_showMoreMenu); }),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(color: isDark ? const Color(0xFF12161C) : const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(24)),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _msgCtrl,
+                              textInputAction: TextInputAction.send,
+                              onTap: () { if (_showMoreMenu) setState(() => _showMoreMenu = false); },
+                              onSubmitted: (_) => _sendText(),
+                              decoration: const InputDecoration(hintText: 'Tulis pesan grup...', border: InputBorder.none),
+                            ),
                           ),
-                        ),
-                        IconButton(icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded), color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA), tooltip: 'Voice', onPressed: _toggleVoiceRecord),
-                      ],
+                          IconButton(icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded), color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA), tooltip: 'Voice', onPressed: _toggleVoiceRecord),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                CircleAvatar(backgroundColor: const Color(0xFF0098DA), child: IconButton(icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20), onPressed: _sendText)),
-              ],
+                  const SizedBox(width: 8),
+                  CircleAvatar(backgroundColor: const Color(0xFF0098DA), child: IconButton(icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20), onPressed: _sendText)),
+                ],
+              ),
             ),
           ),
         ],
