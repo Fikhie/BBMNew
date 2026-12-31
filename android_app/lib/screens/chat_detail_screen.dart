@@ -238,7 +238,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (m == null) return false;
     final senderUid = (m['senderUid'] ?? '').toString();
     if (senderUid != widget.chatService.currentUid) return false;
-    final ts = ChatTimelineEntry._parseTimestampMs(m['timestampMs'] ?? m['timestamp'] ?? m['createdAt']);
+    final ts = ChatTimelineEntry.parseTimestampMs(m['timestampMs'] ?? m['timestamp'] ?? m['createdAt']);
     return DateTime.now().millisecondsSinceEpoch - ts < 60 * 1000;
   }
 

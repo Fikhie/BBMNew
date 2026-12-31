@@ -56,7 +56,7 @@ class ChatTimelineEntry {
     String currentUserPin = '',
   }) {
     final map = Map<String, dynamic>.from(raw);
-    final ts = _parseTimestampMs(
+    final ts = parseTimestampMs(
       map['timestampMs'] ?? map['timestamp'] ?? map['createdAt'] ?? map['time'],
     );
     final senderUid = (map['senderUid'] ?? '').toString().trim();
@@ -120,7 +120,7 @@ class ChatTimelineEntry {
     );
   }
 
-  static int _parseTimestampMs(dynamic raw) {
+  static int parseTimestampMs(dynamic raw) {
     if (raw is int) return raw > 9999999999 ? raw : raw * 1000;
     if (raw is double) {
       final v = raw.toInt();
