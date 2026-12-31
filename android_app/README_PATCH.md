@@ -12,5 +12,5 @@ Paket ini berisi seluruh file patch terbaru (termasuk `apply_all.sh`, `tau_statu
 
 
 Realtime WebRTC Call Notes:
-- Tambahkan `flutter_webrtc: ^0.11.6` (atau kompatibel Flutter SDK Anda) di pubspec.yaml.
+- v24: Memperbaiki syntax error `finally` di `tau_status_screen.dart` dan menghapus impor `flutter_webrtc` yang belum terdaftar di `pubspec.yaml` agar build APK lolos.
 - Pastikan izin `RECORD_AUDIO`, `CAMERA`, `INTERNET`, dan `MODIFY_AUDIO_SETTINGS` ada di AndroidManifest.xml.

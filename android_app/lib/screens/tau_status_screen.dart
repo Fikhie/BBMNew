@@ -161,6 +161,9 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
   }
 
   Future<void> _syncPrayerSchedule({bool forceDownload = false}) async {
+    if (!mounted) return;
+    setState(() => _loadingPrayer = true);
+    try {
       final city = await _prayerService.getSelectedCity();
       final alarm = await _prayerService.isAlarmEnabled();
       Map<String, String>? matched = await _prayerService.getStrictCachedTodaySchedule(city);
@@ -186,6 +189,12 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
         _prayerAlarmEnabled = alarm;
         _prayerLocationMatchesDb = hasMatch;
         _todayPrayer = hasMatch ? matched! : const {};
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _prayerLocationMatchesDb = false;
+        _todayPrayer = const {};
       });
     } finally {
       if (mounted) setState(() => _loadingPrayer = false);

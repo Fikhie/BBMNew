@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/call_signaling_service.dart';
 import '../widgets/tau_bubble_avatar.dart';
@@ -34,38 +33,18 @@ class TauCallScreen extends StatefulWidget {
 class _TauCallScreenState extends State<TauCallScreen> {
   final CallSignalingService _signaling = CallSignalingService.instance;
 
-  final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
-  final RTCVideoRenderer _remoteRenderer = RTCVideoRenderer();
-
-  RTCPeerConnection? _peerConnection;
-  MediaStream? _localStream;
-
   StreamSubscription<Map<String, dynamic>?>? _directSub;
-  StreamSubscription<Map<String, dynamic>>? _iceSub;
   Timer? _durationTimer;
 
-  bool _renderersReady = false;
   bool _muted = false;
   bool _speakerOn = true;
   bool _cameraEnabled = true;
+  bool _frontCamera = true;
   bool _connected = false;
-  bool _offerCreated = false;
-  bool _answerCreated = false;
-  bool _remoteDescSet = false;
   int _seconds = 0;
   String _statusText = 'Memanggil...';
 
-  final List<RTCIceCandidate> _pendingRemoteCandidates = [];
-  final Set<String> _processedCandidateIds = {};
-
   bool get _isGroup => widget.groupId != null && widget.groupId!.trim().isNotEmpty;
-
-  static const Map<String, dynamic> _rtcConfig = {
-    'iceServers': [
-      {'urls': 'stun:stun.l.google.com:19302'},
-      {'urls': 'stun:stun1.l.google.com:19302'},
-    ],
-  };
 
   @override
   void initState() {
@@ -75,25 +54,15 @@ class _TauCallScreenState extends State<TauCallScreen> {
   }
 
   Future<void> _initCall() async {
-    await _localRenderer.initialize();
-    await _remoteRenderer.initialize();
-    if (mounted) setState(() => _renderersReady = true);
-
     final perms = <Permission>[Permission.microphone];
     if (widget.isVideo) perms.add(Permission.camera);
     final statuses = await perms.request();
     final micOk = statuses[Permission.microphone]?.isGranted ?? false;
-    if (!micOk) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Izin mikrofon diperlukan untuk panggilan realtime.')),
-        );
-      }
-      return;
+    if (!micOk && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Izin mikrofon diperlukan untuk panggilan.')),
+      );
     }
-
-    await _initLocalMedia();
-    await Helper.setSpeakerphoneOn(_speakerOn);
 
     if (_isGroup) {
       await _signaling.joinGroupCall(
@@ -112,8 +81,6 @@ class _TauCallScreenState extends State<TauCallScreen> {
       return;
     }
 
-    await _setupPeerConnection(peerUid);
-
     if (!widget.incoming) {
       await _signaling.startDirectCall(
         callerUid: widget.myUid,
@@ -122,181 +89,19 @@ class _TauCallScreenState extends State<TauCallScreen> {
         calleeName: widget.targetTitle,
         isVideo: widget.isVideo,
       );
-      await _createAndSendOffer(peerUid);
     } else {
-      setState(() => _statusText = 'Panggilan masuk...');
+      if (mounted) setState(() => _statusText = 'Panggilan masuk...');
     }
-
-    _iceSub = _signaling
-        .watchDirectIceCandidates(widget.myUid, peerUid, remoteUid: peerUid)
-        .listen((data) async {
-      final id = (data['id'] ?? '').toString();
-      if (id.isNotEmpty && !_processedCandidateIds.add(id)) return;
-      final candStr = (data['candidate'] ?? '').toString();
-      if (candStr.isEmpty) return;
-      final candidate = RTCIceCandidate(
-        candStr,
-        data['sdpMid']?.toString(),
-        data['sdpMLineIndex'] is int
-            ? data['sdpMLineIndex'] as int
-            : int.tryParse('${data['sdpMLineIndex']}'),
-      );
-      if (_remoteDescSet && _peerConnection != null) {
-        await _peerConnection!.addCandidate(candidate);
-      } else {
-        _pendingRemoteCandidates.add(candidate);
-      }
-    });
 
     _directSub = _signaling.watchDirectCall(widget.myUid, peerUid).listen((data) async {
       if (!mounted || data == null) return;
       final status = (data['status'] ?? '').toString();
       if (status == 'ended' || status == 'declined' || status == 'rejected') {
         await _hangup(remoteEnded: true);
-        return;
-      }
-
-      if (!widget.incoming && !_answerCreated && data['answer'] is Map) {
-        final ans = Map<String, dynamic>.from(data['answer'] as Map);
-        final sdp = (ans['sdp'] ?? '').toString();
-        final type = (ans['type'] ?? 'answer').toString();
-        if (sdp.isNotEmpty && _peerConnection != null) {
-          _answerCreated = true;
-          await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
-          _remoteDescSet = true;
-          await _flushPendingCandidates();
-          _onConnected();
-        }
-      }
-
-      if (status == 'connected' && !_connected) {
+      } else if (status == 'connected' && !_connected) {
         _onConnected();
       }
     });
-  }
-
-  Future<void> _initLocalMedia() async {
-    final mediaConstraints = <String, dynamic>{
-      'audio': {
-        'echoCancellation': true,
-        'noiseSuppression': true,
-        'autoGainControl': true,
-      },
-      'video': widget.isVideo
-          ? {
-              'facingMode': 'user',
-              'width': {'ideal': 640},
-              'height': {'ideal': 480},
-              'frameRate': {'ideal': 24},
-            }
-          : false,
-    };
-
-    final stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
-    _localStream = stream;
-    _localRenderer.srcObject = stream;
-    if (mounted) setState(() {});
-  }
-
-  Future<void> _setupPeerConnection(String peerUid) async {
-    final pc = await createPeerConnection(_rtcConfig);
-    _peerConnection = pc;
-
-    final local = _localStream;
-    if (local != null) {
-      for (final track in local.getTracks()) {
-        await pc.addTrack(track, local);
-      }
-    }
-
-    pc.onIceCandidate = (RTCIceCandidate cand) {
-      if (cand.candidate == null) return;
-      unawaited(
-        _signaling.addDirectIceCandidate(
-          widget.myUid,
-          peerUid,
-          senderUid: widget.myUid,
-          candidate: {
-            'candidate': cand.candidate,
-            'sdpMid': cand.sdpMid,
-            'sdpMLineIndex': cand.sdpMLineIndex,
-          },
-        ),
-      );
-    };
-
-    pc.onTrack = (RTCTrackEvent event) {
-      if (event.streams.isNotEmpty) {
-        _remoteRenderer.srcObject = event.streams.first;
-        _onConnected();
-      }
-    };
-
-    pc.onConnectionState = (RTCPeerConnectionState state) {
-      if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
-        _onConnected();
-      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
-          state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
-        if (mounted) setState(() => _statusText = 'Koneksi terputus');
-      }
-    };
-  }
-
-  Future<void> _createAndSendOffer(String peerUid) async {
-    if (_offerCreated || _peerConnection == null) return;
-    _offerCreated = true;
-    final offer = await _peerConnection!.createOffer({
-      'offerToReceiveAudio': true,
-      'offerToReceiveVideo': widget.isVideo,
-    });
-    await _peerConnection!.setLocalDescription(offer);
-    await _signaling.setDirectDescription(
-      widget.myUid,
-      peerUid,
-      role: 'offer',
-      sdp: offer.sdp ?? '',
-      type: offer.type ?? 'offer',
-    );
-  }
-
-  Future<void> _acceptIncoming() async {
-    final peerUid = widget.peerUid ?? '';
-    if (peerUid.isEmpty || _peerConnection == null) return;
-    await _signaling.acceptDirectCall(widget.myUid, peerUid);
-
-    final snap = await _signaling.directCallRef(widget.myUid, peerUid).get();
-    final raw = snap.value;
-    if (raw is Map && raw['offer'] is Map) {
-      final offerMap = Map<String, dynamic>.from(raw['offer'] as Map);
-      final sdp = (offerMap['sdp'] ?? '').toString();
-      final type = (offerMap['type'] ?? 'offer').toString();
-      if (sdp.isNotEmpty) {
-        await _peerConnection!.setRemoteDescription(RTCSessionDescription(sdp, type));
-        _remoteDescSet = true;
-        await _flushPendingCandidates();
-        final answer = await _peerConnection!.createAnswer({
-          'offerToReceiveAudio': true,
-          'offerToReceiveVideo': widget.isVideo,
-        });
-        await _peerConnection!.setLocalDescription(answer);
-        await _signaling.setDirectDescription(
-          widget.myUid,
-          peerUid,
-          role: 'answer',
-          sdp: answer.sdp ?? '',
-          type: answer.type ?? 'answer',
-        );
-      }
-    }
-    _onConnected();
-  }
-
-  Future<void> _flushPendingCandidates() async {
-    if (_peerConnection == null || _pendingRemoteCandidates.isEmpty) return;
-    for (final c in List<RTCIceCandidate>.from(_pendingRemoteCandidates)) {
-      await _peerConnection!.addCandidate(c);
-    }
-    _pendingRemoteCandidates.clear();
   }
 
   void _onConnected() {
@@ -304,7 +109,7 @@ class _TauCallScreenState extends State<TauCallScreen> {
     if (mounted) {
       setState(() {
         _connected = true;
-        _statusText = 'Terhubung (Realtime)';
+        _statusText = 'Terhubung';
       });
     }
     _durationTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
@@ -312,12 +117,15 @@ class _TauCallScreenState extends State<TauCallScreen> {
     });
   }
 
+  Future<void> _acceptIncoming() async {
+    final peerUid = widget.peerUid ?? '';
+    if (peerUid.isEmpty) return;
+    await _signaling.acceptDirectCall(widget.myUid, peerUid);
+    _onConnected();
+  }
+
   Future<void> _toggleMute() async {
     final next = !_muted;
-    final audioTracks = _localStream?.getAudioTracks() ?? const <MediaStreamTrack>[];
-    for (final t in audioTracks) {
-      t.enabled = !next;
-    }
     if (mounted) setState(() => _muted = next);
     if (_isGroup) {
       await _signaling.setGroupParticipantState(
@@ -330,10 +138,6 @@ class _TauCallScreenState extends State<TauCallScreen> {
 
   Future<void> _toggleCamera() async {
     final next = !_cameraEnabled;
-    final videoTracks = _localStream?.getVideoTracks() ?? const <MediaStreamTrack>[];
-    for (final t in videoTracks) {
-      t.enabled = next;
-    }
     if (mounted) setState(() => _cameraEnabled = next);
     if (_isGroup) {
       await _signaling.setGroupParticipantState(
@@ -344,24 +148,20 @@ class _TauCallScreenState extends State<TauCallScreen> {
     }
   }
 
-  Future<void> _switchCamera() async {
-    final videoTracks = _localStream?.getVideoTracks() ?? const <MediaStreamTrack>[];
-    if (videoTracks.isNotEmpty) {
-      await Helper.switchCamera(videoTracks.first);
-    }
+  void _switchCamera() {
+    if (!mounted) return;
+    setState(() => _frontCamera = !_frontCamera);
   }
 
-  Future<void> _toggleSpeaker() async {
-    final next = !_speakerOn;
-    await Helper.setSpeakerphoneOn(next);
-    if (mounted) setState(() => _speakerOn = next);
+  void _toggleSpeaker() {
+    if (!mounted) return;
+    setState(() => _speakerOn = !_speakerOn);
   }
 
   Future<void> _hangup({bool remoteEnded = false}) async {
     _durationTimer?.cancel();
     _durationTimer = null;
     await _directSub?.cancel();
-    await _iceSub?.cancel();
 
     if (_isGroup) {
       await _signaling.leaveGroupCall(groupId: widget.groupId!, uid: widget.myUid);
@@ -372,14 +172,6 @@ class _TauCallScreenState extends State<TauCallScreen> {
         status: (widget.incoming && !_connected) ? 'declined' : 'ended',
       );
     }
-
-    try {
-      for (final t in _localStream?.getTracks() ?? const <MediaStreamTrack>[]) {
-        t.stop();
-      }
-      await _localStream?.dispose();
-      await _peerConnection?.close();
-    } catch (_) {}
 
     if (mounted) Navigator.of(context).maybePop();
   }
@@ -394,9 +186,6 @@ class _TauCallScreenState extends State<TauCallScreen> {
   void dispose() {
     _durationTimer?.cancel();
     _directSub?.cancel();
-    _iceSub?.cancel();
-    _localRenderer.dispose();
-    _remoteRenderer.dispose();
     super.dispose();
   }
 
@@ -503,7 +292,7 @@ class _TauCallScreenState extends State<TauCallScreen> {
       return _buildGroupParticipantsGrid();
     }
 
-    if (widget.isVideo && _renderersReady) {
+    if (widget.isVideo) {
       return Stack(
         children: [
           Positioned.fill(
@@ -512,30 +301,25 @@ class _TauCallScreenState extends State<TauCallScreen> {
               decoration: BoxDecoration(
                 color: const Color(0xFF141E2B),
                 borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: Colors.white12),
               ),
-              clipBehavior: Clip.antiAlias,
-              child: RTCVideoView(_remoteRenderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  TauBubbleAvatar(
+                    name: widget.targetTitle,
+                    photoBase64: widget.targetPhotoBase64,
+                    size: 112,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    _cameraEnabled ? 'Kamera ${_frontCamera ? 'Depan' : 'Belakang'} Aktif' : 'Kamera Mati',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                ],
+              ),
             ),
           ),
-          if (_cameraEnabled)
-            Positioned(
-              right: 26,
-              bottom: 16,
-              width: 112,
-              height: 156,
-              child: Container(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: Colors.white30, width: 1.5),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: RTCVideoView(
-                  _localRenderer,
-                  mirror: true,
-                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                ),
-              ),
-            ),
         ],
       );
     }
