@@ -66,7 +66,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   Map<String, dynamic> _groupMembers = {};
   Map<String, dynamic> _groupAdmins = {};
   String _groupOwnerUid = '';
-  StreamSubscription?>? _groupMetaSub;
+  StreamSubscription<Map<String, dynamic>?>? _groupMetaSub;
 
   @override
   void initState() {
@@ -118,16 +118,8 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     });
   }
 
-<<<<<<< HEAD
   void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
     final currentIds = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
-=======
-  void _handleIncomingSound(List> msgs, String myUid) {
-    final currentIds = msgs
-        .map((m) => (m['id'] ?? '').toString())
-        .where((id) => id.isNotEmpty)
-        .toSet();
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     if (!_initializedStream) {
       _notifiedMsgIds.addAll(currentIds);
       _initializedStream = true;
@@ -238,20 +230,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       });
       if (path != null && File(path).existsSync()) {
         final bytes = await File(path).readAsBytes();
-<<<<<<< HEAD
         await _chatService.sendGroupMessage(groupId: widget.groupId, senderName: widget.myName, text: 'Pesan suara (${duration}s)', audioBase64: base64Encode(bytes), audioDurationSec: duration);
-=======
-<<<<<<< HEAD
-        await _chatService.sendGroupMessage(
-=======
-        await _chatService.sendGroupMessage(
-          groupId: widget.groupId,
-          senderName: widget.myName,
-          text: 'Pesan suara (${duration}s)',
-          audioBase64: base64Encode(bytes),
-          audioDurationSec: duration,
-        );
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
         _scrollToBottom(force: true);
       }
       return;
@@ -765,17 +744,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                           child: TextField(
                             controller: _msgCtrl,
                             textInputAction: TextInputAction.send,
-<<<<<<< HEAD
                             onTap: () { if (_showMoreMenu) setState(() => _showMoreMenu = false); },
-=======
-                            onTap: () {
-                              if (_showEmoji || _showMoreMenu) {
-                                setState(() {
-                                                              _showMoreMenu = false;
-                                });
-                              }
-                            },
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
                             onSubmitted: (_) => _sendText(),
                             decoration: const InputDecoration(hintText: 'Tulis pesan grup...', border: InputBorder.none),
                           ),
@@ -795,4 +764,3 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     );
   }
 }
->>>>>>> parent of 9e46b83 (tau v27)

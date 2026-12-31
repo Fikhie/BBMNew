@@ -27,7 +27,7 @@ class LocalStoreService {
     return rawPin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
   }
 
-  Future>> _readMapOfMaps(String key) async {
+  Future<Map<String, Map<String, dynamic>>> _readMapOfMaps(String key) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(key);
@@ -52,34 +52,29 @@ class LocalStoreService {
     _notifyChanged();
   }
 
-  Future<List>> _readListOfMaps(String key) async {
+  Future<List<Map<String, dynamic>>> _readListOfMaps(String key) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(key);
-      if (raw == null || raw.trim().isEmpty) return >[];
+      if (raw == null || raw.trim().isEmpty) return <Map<String, dynamic>>[];
       final decoded = jsonDecode(raw);
-      if (decoded is! List) return >[];
+      if (decoded is! List) return <Map<String, dynamic>>[];
       return decoded
-          .whereType()
+          .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
     } catch (_) {
-      return >[];
+      return <Map<String, dynamic>>[];
     }
   }
 
-  Future<void> _writeListOfMaps(String key, List> data) async {
+  Future<void> _writeListOfMaps(String key, List<Map<String, dynamic>> data) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(key, jsonEncode(data));
     _notifyChanged();
   }
 
-<<<<<<< HEAD
-  // --- Database Master Kontak Terpisah ---
   Future<void> upsertContacts(Iterable<Map<String, dynamic>> contacts) async {
-=======
-  Future<void> upsertContacts(Iterable> contacts) async {
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final current = await _readMapOfMaps(_contactsKey);
     for (final c in contacts) {
       final uid = (c['uid'] ?? '').toString().trim();
@@ -105,14 +100,13 @@ class LocalStoreService {
     await _writeMapOfMaps(_contactsKey, current);
   }
 
-  Future<List>> getContacts() async {
+  Future<List<Map<String, dynamic>>> getContacts() async {
     final map = await _readMapOfMaps(_contactsKey);
     final list = map.values.map((e) => Map<String, dynamic>.from(e)).toList();
     list.sort((a, b) => (a['name'] ?? '').toString().toLowerCase().compareTo((b['name'] ?? '').toString().toLowerCase()));
     return list;
   }
 
-<<<<<<< HEAD
   Stream<List<Map<String, dynamic>>> streamContactsMaster() {
     return Stream<List<Map<String, dynamic>>>.multi((controller) async {
       if (!controller.isClosed) {
@@ -128,9 +122,6 @@ class LocalStoreService {
   }
 
   Future<Map<String, dynamic>?> findContact({String? uid, String? pin}) async {
-=======
-  Future?> findContact({String? uid, String? pin}) async {
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final map = await _readMapOfMaps(_contactsKey);
     final cleanUid = (uid ?? '').trim();
     if (cleanUid.isNotEmpty && map.containsKey(cleanUid)) {
@@ -236,26 +227,7 @@ class LocalStoreService {
     return copy;
   }
 
-<<<<<<< HEAD
-  // --- Chats ---
   Future<void> saveChats(Iterable<Map<String, dynamic>> chats) async {
-=======
-  Future>>> _contactIndexes() async {
-    final raw = await _readMapOfMaps(_contactsKey);
-    final byUid = <String, Map<String, dynamic>>{};
-    final byPin = <String, Map<String, dynamic>>{};
-    for (final entry in raw.entries) {
-      final v = entry.value;
-      final uid = (v['uid'] ?? entry.key).toString().trim();
-      final pin = normalizePin((v['pin'] ?? '').toString());
-      if (uid.isNotEmpty) byUid[uid] = v;
-      if (pin.isNotEmpty) byPin[pin] = v;
-    }
-    return {'byUid': byUid, 'byPin': byPin};
-  }
-
-  Future<void> saveChats(Iterable> chats) async {
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final map = <String, Map<String, dynamic>>{};
     for (final c in chats) {
       final id = (c['uid'] ?? c['peerUid'] ?? c['chatId'] ?? '').toString().trim();
@@ -265,27 +237,16 @@ class LocalStoreService {
     await _writeMapOfMaps(_chatsKey, map);
   }
 
-<<<<<<< HEAD
   Future<List<Map<String, dynamic>>> getChatsResolved() async {
     final idx = await contactIndexes();
-=======
-  Future<List>> getChatsResolved() async {
-    final idx = await _contactIndexes();
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final byUid = idx['byUid']!;
     final byPin = idx['byPin']!;
     final raw = await _readMapOfMaps(_chatsKey);
     return raw.values.map((c) => applyMasterContact(c, byUid, byPin)).toList();
   }
 
-<<<<<<< HEAD
-  // --- Groups Metadata (Offline-first) ---
   Future<void> saveGroups(Iterable<Map<String, dynamic>> groups) async {
     final current = await _readMapOfMaps(_groupsKey);
-=======
-  Future<void> saveGroups(Iterable> groups) async {
-    final map = <String, Map<String, dynamic>>{};
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     for (final g in groups) {
       final id = (g['id'] ?? g['groupId'] ?? '').toString().trim();
       if (id.isEmpty) continue;
@@ -326,13 +287,8 @@ class LocalStoreService {
     return found != null ? Map<String, dynamic>.from(found) : null;
   }
 
-<<<<<<< HEAD
   Future<List<Map<String, dynamic>>> getGroupsResolved() async {
     final idx = await contactIndexes();
-=======
-  Future<List>> getGroupsResolved() async {
-    final idx = await _contactIndexes();
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final byUid = idx['byUid']!;
     final byPin = idx['byPin']!;
     final raw = await _readMapOfMaps(_groupsKey);
@@ -346,8 +302,6 @@ class LocalStoreService {
     }).toList();
   }
 
-<<<<<<< HEAD
-  // --- Group Messages Cache (Offline-first) ---
   Future<List<Map<String, dynamic>>> getGroupMessages(String groupId) async {
     final cleanId = groupId.trim();
     if (cleanId.isEmpty) return const <Map<String, dynamic>>[];
@@ -423,11 +377,7 @@ class LocalStoreService {
     }
   }
 
-  // --- Statuses ---
   Future<void> saveStatuses(Iterable<Map<String, dynamic>> statuses) async {
-=======
-  Future<void> saveStatuses(Iterable> statuses) async {
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final map = <String, Map<String, dynamic>>{};
     for (final s in statuses) {
       final id = (s['id'] ?? '').toString().trim();
@@ -437,13 +387,8 @@ class LocalStoreService {
     await _writeMapOfMaps(_statusesKey, map);
   }
 
-<<<<<<< HEAD
   Future<List<Map<String, dynamic>>> getStatusesResolved() async {
     final idx = await contactIndexes();
-=======
-  Future<List>> getStatusesResolved() async {
-    final idx = await _contactIndexes();
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
     final byUid = idx['byUid']!;
     final byPin = idx['byPin']!;
     final raw = await _readMapOfMaps(_statusesKey);
@@ -456,7 +401,7 @@ class LocalStoreService {
       );
       if (resolved['comments'] is List) {
         final comments = (resolved['comments'] as List)
-            .whereType()
+            .whereType<Map>()
             .map((c) => applyMasterContact(
                   Map<String, dynamic>.from(c),
                   byUid,
@@ -476,7 +421,6 @@ class LocalStoreService {
     return list;
   }
 
-  // --- Pending Queue ---
   Future<void> enqueuePendingOp(Map<String, dynamic> op) async {
     final ops = await _readListOfMaps(_pendingOpsKey);
     final entry = <String, dynamic>{
@@ -489,7 +433,7 @@ class LocalStoreService {
     await _writeListOfMaps(_pendingOpsKey, ops);
   }
 
-  Future<List>> getPendingOps() => _readListOfMaps(_pendingOpsKey);
+  Future<List<Map<String, dynamic>>> getPendingOps() => _readListOfMaps(_pendingOpsKey);
 
   Future<void> removePendingOp(String opId) async {
     final ops = await _readListOfMaps(_pendingOpsKey);
@@ -500,79 +444,6 @@ class LocalStoreService {
   Future<void> setLastSyncMs(int ms) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_lastSyncKey, ms);
-  }
-
-  static const String _chatMessagesKey = 'tau_local_chat_messages_v1';
-  static const String _groupMessagesKey = 'tau_local_group_messages_v1';
-
-  Future<void> saveChatMessages(String chatId, List> messages) async {
-    final cleanId = chatId.trim();
-    if (cleanId.isEmpty) return;
-    final map = await _readMapOfMaps(_chatMessagesKey);
-    final normalized = messages.map((m) => Map<String, dynamic>.from(m)).toList();
-    map[cleanId] = {'items': normalized, 'updatedAt': DateTime.now().millisecondsSinceEpoch};
-    await _writeMapOfMaps(_chatMessagesKey, map);
-  }
-
-  Future<List>> getChatMessages(String chatId) async {
-    final cleanId = chatId.trim();
-    if (cleanId.isEmpty) return const >[];
-    final map = await _readMapOfMaps(_chatMessagesKey);
-    final entry = map[cleanId];
-    if (entry == null || entry['items'] is! List) return const >[];
-    return (entry['items'] as List)
-        .whereType()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-  }
-
-  Future<void> upsertChatMessage(String chatId, Map<String, dynamic> msg) async {
-    final cleanId = chatId.trim();
-    if (cleanId.isEmpty) return;
-    final current = await getChatMessages(cleanId);
-    final msgId = (msg['id'] ?? '').toString().trim();
-    final idx = msgId.isEmpty ? -1 : current.indexWhere((m) => (m['id'] ?? '').toString().trim() == msgId);
-    if (idx >= 0) {
-      current[idx] = {...current[idx], ...msg};
-    } else {
-      current.add(Map<String, dynamic>.from(msg));
-    }
-    await saveChatMessages(cleanId, current);
-  }
-
-  Future<void> saveGroupMessages(String groupId, List> messages) async {
-    final cleanId = groupId.trim();
-    if (cleanId.isEmpty) return;
-    final map = await _readMapOfMaps(_groupMessagesKey);
-    final normalized = messages.map((m) => Map<String, dynamic>.from(m)).toList();
-    map[cleanId] = {'items': normalized, 'updatedAt': DateTime.now().millisecondsSinceEpoch};
-    await _writeMapOfMaps(_groupMessagesKey, map);
-  }
-
-  Future<List>> getGroupMessages(String groupId) async {
-    final cleanId = groupId.trim();
-    if (cleanId.isEmpty) return const >[];
-    final map = await _readMapOfMaps(_groupMessagesKey);
-    final entry = map[cleanId];
-    if (entry == null || entry['items'] is! List) return const >[];
-    return (entry['items'] as List)
-        .whereType()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-  }
-
-  Future<void> upsertGroupMessage(String groupId, Map<String, dynamic> msg) async {
-    final cleanId = groupId.trim();
-    if (cleanId.isEmpty) return;
-    final current = await getGroupMessages(cleanId);
-    final msgId = (msg['id'] ?? '').toString().trim();
-    final idx = msgId.isEmpty ? -1 : current.indexWhere((m) => (m['id'] ?? '').toString().trim() == msgId);
-    if (idx >= 0) {
-      current[idx] = {...current[idx], ...msg};
-    } else {
-      current.add(Map<String, dynamic>.from(msg));
-    }
-    await saveGroupMessages(cleanId, current);
   }
 
   Future<int> getLastSyncMs() async {

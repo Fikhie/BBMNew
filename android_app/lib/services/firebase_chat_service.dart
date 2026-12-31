@@ -187,7 +187,6 @@ class FirebaseChatService {
     });
   }
 
-<<<<<<< HEAD
   Future<void> editMessage({required String peerUid, required String messageId, required String newText}) async {
     if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
     final cleanPeer = peerUid.trim();
@@ -1192,11 +1191,3 @@ class FirebaseChatService {
     return local;
   }
 }
-=======
-  Future<void> editMessage({
-    required String peerUid,
-    required String messageId,
-    required String newText,
-  }) async {
-    if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2

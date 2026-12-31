@@ -191,7 +191,7 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _handleIncomingSound(List> msgs, String myUid) {
+  void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
     final currentIds = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
     if (!_initializedStream) {
       _notifiedMsgIds.addAll(currentIds);
@@ -630,7 +630,7 @@ class _ChatScreenState extends State<ChatScreen> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: StreamBuilder<List>>(
+                  child: StreamBuilder<List<Map<String, dynamic>>>(
                     stream: _chatService.streamMessages(widget.peerUid),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
@@ -642,7 +642,6 @@ class _ChatScreenState extends State<ChatScreen> {
                       final msgs = snapshot.data ?? [];
                       if (msgs.isNotEmpty) {
                         final newestId = (msgs.last['id'] ?? '').toString();
-<<<<<<< HEAD
                         final newestSender = (msgs.last['senderUid'] ?? '').toString();
                         final hasNewMsg = !_initialScrolled || msgs.length != _lastCount || (newestId.isNotEmpty && newestId != _lastMsgId);
                         if (hasNewMsg) {
@@ -659,21 +658,6 @@ class _ChatScreenState extends State<ChatScreen> {
                         } else {
                           WidgetsBinding.instance.addPostFrameCallback((_) => _markUnreadMessages(msgs, myUid));
                         }
-=======
-                        final hasNewMsg =
-                            !_initialScrolled || msgs.length != _lastCount || (newestId.isNotEmpty && newestId != _lastMsgId);
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          _handleIncomingSound(msgs, myUid);
-                          if (hasNewMsg) {
-                            final isIncoming = newestId != _lastMsgId && (msgs.last['senderUid'] ?? '').toString() != myUid;
-                            final shouldAnimate = _initialScrolled;
-                            _lastCount = msgs.length;
-                            _lastMsgId = newestId;
-                            _initialScrolled = true;
-                            _scrollToBottom(animated: shouldAnimate, force: !shouldAnimate || isIncoming);
-                          }
-                        });
->>>>>>> cd88bd5105b4265b8eaf34d05b5f95a7fc5d77f2
                       }
                       if (msgs.isEmpty) {
                         return ListView(
