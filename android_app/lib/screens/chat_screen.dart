@@ -43,11 +43,15 @@ class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
   final ImagePicker _picker = ImagePicker();
+  final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _player = AudioPlayer();
+
   int _lastCount = 0;
   String _lastMsgId = '';
   bool _initialScrolled = false;
-  final AudioRecorder _recorder = AudioRecorder();
-  final AudioPlayer _player = AudioPlayer();
+  bool _showScrollToBottom = false;
+  final Set<String> _markedReadIds = {};
+  StreamSubscription<void>? _contactSub;
 
   late String _resolvedPeerName;
   late String _resolvedPeerPin;
@@ -75,6 +79,37 @@ class _ChatScreenState extends State<ChatScreen> {
     _resolvedPeerName = widget.peerName;
     _resolvedPeerPin = widget.peerPin;
     _resolvedPeerPhotoBase64 = (widget.peerPhotoBase64 ?? '').trim();
+    _scrollCtrl.addListener(_onScrollChanged);
+    _syncPeerFromMasterContact();
+    _contactSub = _localStore.changes.listen((_) => _syncPeerFromMasterContact());
+  }
+
+  Future<void> _syncPeerFromMasterContact() async {
+    final c = await _localStore.findContact(uid: widget.peerUid, pin: widget.peerPin);
+    if (!mounted || c == null) return;
+    final name = (c['name'] ?? '').toString().trim();
+    final pin = (c['pin'] ?? '').toString().trim();
+    final photo = (c['photoBase64'] ?? '').toString().trim();
+    final mood = (c['statusMessage'] ?? '').toString().trim();
+    if (name != _resolvedPeerName ||
+        pin != _resolvedPeerPin ||
+        photo != _resolvedPeerPhotoBase64 ||
+        (mood.isNotEmpty && mood != _resolvedPeerMood)) {
+      setState(() {
+        if (name.isNotEmpty) _resolvedPeerName = name;
+        if (pin.isNotEmpty) _resolvedPeerPin = pin;
+        if (photo.isNotEmpty) _resolvedPeerPhotoBase64 = photo;
+        if (mood.isNotEmpty) _resolvedPeerMood = mood;
+      });
+    }
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients) return;
+    final shouldShow = _scrollCtrl.position.pixels > 240;
+    if (shouldShow != _showScrollToBottom && mounted) {
+      setState(() => _showScrollToBottom = shouldShow);
+    }
   }
 
   Uint8List? _tryDecodeBase64(String raw) {
@@ -115,9 +150,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _clearMsgSelection() {
     if (_selectedMsgIds.isEmpty) return;
-    setState(() {
-      _selectedMsgIds.clear();
-    });
+    setState(() => _selectedMsgIds.clear());
   }
 
   Future<void> _deleteSelectedMessages() async {
@@ -129,10 +162,7 @@ class _ChatScreenState extends State<ChatScreen> {
         title: const Text('Hapus Pesan'),
         content: Text('Hapus ${ids.length} pesan terpilih?'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
@@ -186,6 +216,18 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  void _markUnreadMessages(List<Map<String, dynamic>> msgs, String myUid) {
+    for (final m in msgs) {
+      final msgId = (m['id'] ?? '').toString();
+      final senderUid = (m['senderUid'] ?? '').toString();
+      final status = (m['status'] ?? 'D').toString();
+      if (msgId.isEmpty || senderUid == myUid || status != 'D') continue;
+      if (_markedReadIds.contains(msgId)) continue;
+      _markedReadIds.add(msgId);
+      _chatService.markMessageRead(widget.peerUid, msgId);
+    }
+  }
+
   void _insertEmoji(String emoji) {
     final text = _msgCtrl.text;
     final sel = _msgCtrl.selection;
@@ -199,6 +241,27 @@ class _ChatScreenState extends State<ChatScreen> {
       _msgCtrl.text = '$text$emoji';
       _msgCtrl.selection = TextSelection.collapsed(offset: _msgCtrl.text.length);
     }
+  }
+
+  bool _isNearBottom() {
+    if (!_scrollCtrl.hasClients) return true;
+    return _scrollCtrl.position.pixels <= 240;
+  }
+
+  void _scrollToBottom({bool animated = true, bool force = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      if (!force && _initialScrolled && !_isNearBottom()) return;
+      if (!animated) {
+        _scrollCtrl.jumpTo(0.0);
+      } else {
+        _scrollCtrl.animateTo(
+          0.0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
   }
 
   Future<void> _sendText() async {
@@ -217,104 +280,55 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       _msgCtrl.text = text;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Pesan gagal terkirim: $e'),
-          backgroundColor: Colors.redAccent,
-        ),
+        SnackBar(content: Text('Pesan gagal terkirim: $e'), backgroundColor: Colors.redAccent),
       );
     }
-  }
-
-  bool _isNearBottom() {
-    if (!_scrollCtrl.hasClients) return true;
-    return _scrollCtrl.position.pixels <= 240;
-  }
-
-  void _scrollToBottom({bool animated = true, bool force = false}) {
-    void jumpOrAnimate() {
-      if (!_scrollCtrl.hasClients) return;
-      if (!animated) {
-        _scrollCtrl.jumpTo(0.0);
-      } else {
-        _scrollCtrl.animateTo(
-          0.0,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
-      }
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (force || !_initialScrolled || _isNearBottom()) {
-        jumpOrAnimate();
-        Future.delayed(const Duration(milliseconds: 60), () {
-          if (mounted) jumpOrAnimate();
-        });
-      }
-    });
   }
 
   Future<void> _sendPhoto() async {
     setState(() => _showMoreMenu = false);
     try {
-      final picked = await _picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 800,
-        maxHeight: 800,
-        imageQuality: 72,
-      );
+      final picked = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800, imageQuality: 72);
       if (picked == null) return;
       final bytes = await File(picked.path).readAsBytes();
-      final b64 = base64Encode(bytes);
       await _chatService.unhideChatPeer(widget.peerUid);
       await _chatService.sendMessage(
         peerUid: widget.peerUid,
         text: 'Foto',
         mediaType: 'photo',
-        mediaBase64: b64,
+        mediaBase64: base64Encode(bytes),
         mediaName: picked.name,
       );
       _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal mengirim foto: $e')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal mengirim foto: $e')));
     }
   }
 
   Future<void> _sendVideo() async {
     setState(() => _showMoreMenu = false);
     try {
-      final picked = await _picker.pickVideo(
-        source: ImageSource.gallery,
-        maxDuration: const Duration(seconds: 30),
-      );
+      final picked = await _picker.pickVideo(source: ImageSource.gallery, maxDuration: const Duration(seconds: 30));
       if (picked == null) return;
-      final file = File(picked.path);
-      final bytes = await file.readAsBytes();
+      final bytes = await File(picked.path).readAsBytes();
       if (bytes.lengthInBytes > 2500000) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Ukuran video terlalu besar (maks. ~2.5 MB).')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran video terlalu besar (maks. ~2.5 MB).')));
         return;
       }
-      final b64 = base64Encode(bytes);
       await _chatService.unhideChatPeer(widget.peerUid);
       await _chatService.sendMessage(
         peerUid: widget.peerUid,
         text: 'Video: ${picked.name}',
         mediaType: 'video',
-        mediaBase64: b64,
+        mediaBase64: base64Encode(bytes),
         mediaName: picked.name,
       );
       _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal mengirim video: $e')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal mengirim video: $e')));
     }
   }
 
@@ -325,68 +339,47 @@ class _ChatScreenState extends State<ChatScreen> {
       if (result == null || result.files.isEmpty) return;
       final pf = result.files.first;
       List<int>? rawBytes = pf.bytes;
-      if (rawBytes == null && pf.path != null) {
-        rawBytes = await File(pf.path!).readAsBytes();
-      }
+      if (rawBytes == null && pf.path != null) rawBytes = await File(pf.path!).readAsBytes();
       if (rawBytes == null || rawBytes.isEmpty) return;
       if (rawBytes.length > 2500000) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Ukuran file terlalu besar (maks. ~2.5 MB).')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran file terlalu besar (maks. ~2.5 MB).')));
         return;
       }
-      final b64 = base64Encode(rawBytes);
       await _chatService.unhideChatPeer(widget.peerUid);
       await _chatService.sendMessage(
         peerUid: widget.peerUid,
         text: 'File: ${pf.name}',
         mediaType: 'file',
-        mediaBase64: b64,
+        mediaBase64: base64Encode(rawBytes),
         mediaName: pf.name,
       );
       _scrollToBottom(force: true);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal mengirim file: $e')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal mengirim file: $e')));
     }
   }
 
   Future<void> _sendPing() async {
     setState(() => _showMoreMenu = false);
-    if (await Vibration.hasVibrator() ?? false) {
-      Vibration.vibrate(duration: 350);
-    }
+    if (await Vibration.hasVibrator() ?? false) Vibration.vibrate(duration: 350);
     await _chatService.unhideChatPeer(widget.peerUid);
-    await _chatService.sendMessage(
-      peerUid: widget.peerUid,
-      text: 'PING!!!',
-      isPing: true,
-    );
+    await _chatService.sendMessage(peerUid: widget.peerUid, text: 'PING!!!', isPing: true);
     _scrollToBottom(force: true);
   }
 
   Future<void> _sendLocationInfo() async {
     setState(() => _showMoreMenu = false);
     await _chatService.unhideChatPeer(widget.peerUid);
-    await _chatService.sendMessage(
-      peerUid: widget.peerUid,
-      text: 'Lokasi: Berbagi lokasi pengguna tau',
-      mediaType: 'location',
-    );
+    await _chatService.sendMessage(peerUid: widget.peerUid, text: 'Lokasi: Berbagi lokasi pengguna tau', mediaType: 'location');
     _scrollToBottom(force: true);
   }
 
   Future<void> _sendContactInfo() async {
     setState(() => _showMoreMenu = false);
     await _chatService.unhideChatPeer(widget.peerUid);
-    await _chatService.sendMessage(
-      peerUid: widget.peerUid,
-      text: 'Kontak: $_resolvedPeerName (PIN: $_resolvedPeerPin)',
-      mediaType: 'contact',
-    );
+    await _chatService.sendMessage(peerUid: widget.peerUid, text: 'Kontak: $_resolvedPeerName (PIN: $_resolvedPeerPin)', mediaType: 'contact');
     _scrollToBottom(force: true);
   }
 
@@ -401,12 +394,11 @@ class _ChatScreenState extends State<ChatScreen> {
       });
       if (path != null && File(path).existsSync()) {
         final bytes = await File(path).readAsBytes();
-        final b64 = base64Encode(bytes);
         await _chatService.unhideChatPeer(widget.peerUid);
         await _chatService.sendMessage(
           peerUid: widget.peerUid,
           text: 'Pesan suara (${duration}s)',
-          audioBase64: b64,
+          audioBase64: base64Encode(bytes),
           audioDurationSec: duration,
         );
         _scrollToBottom(force: true);
@@ -417,25 +409,18 @@ class _ChatScreenState extends State<ChatScreen> {
     final micStatus = await Permission.microphone.request();
     if (!micStatus.isGranted) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Izin mikrofon diperlukan untuk mengirim voice.')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Izin mikrofon diperlukan untuk mengirim voice.')));
       return;
     }
 
     final dir = await getTemporaryDirectory();
     final filePath = '${dir.path}/voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-    await _recorder.start(
-      const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100),
-      path: filePath,
-    );
-
+    await _recorder.start(const RecordConfig(encoder: AudioEncoder.aacLc, bitRate: 128000, sampleRate: 44100), path: filePath);
     setState(() {
       _isRecording = true;
       _recordSec = 0;
       _showMoreMenu = false;
     });
-
     _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() => _recordSec++);
     });
@@ -453,7 +438,6 @@ class _ChatScreenState extends State<ChatScreen> {
       final dir = await getTemporaryDirectory();
       final tempFile = File('${dir.path}/play_$msgId.m4a');
       await tempFile.writeAsBytes(bytes, flush: true);
-
       setState(() => _playingMsgId = msgId);
       await _player.play(DeviceFileSource(tempFile.path));
       _player.onPlayerComplete.listen((_) {
@@ -462,9 +446,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _playingMsgId = null);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Gagal memutar pesan suara.')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Gagal memutar pesan suara.')));
     }
   }
 
@@ -472,12 +454,7 @@ class _ChatScreenState extends State<ChatScreen> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => CallScreen(
-          peerUid: widget.peerUid,
-          peerName: _resolvedPeerName,
-          peerPin: _resolvedPeerPin,
-          isVideo: isVideo,
-        ),
+        builder: (_) => CallScreen(peerUid: widget.peerUid, peerName: _resolvedPeerName, peerPin: _resolvedPeerPin, isVideo: isVideo),
       ),
     );
   }
@@ -489,10 +466,7 @@ class _ChatScreenState extends State<ChatScreen> {
         title: const Text('Hapus Chat'),
         content: Text('Hapus seluruh percakapan dengan "$_resolvedPeerName"?'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
@@ -505,22 +479,17 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await _chatService.deleteChat(widget.peerUid);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Percakapan berhasil dihapus.')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Percakapan berhasil dihapus.')));
       Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal menghapus chat: $e')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal menghapus chat: $e')));
     }
   }
 
   Widget _buildMoreMenuPopup(bool isDark) {
     final menuBg = isDark ? const Color(0xFF1C2430) : Colors.white;
     final textCol = isDark ? Colors.white : const Color(0xFF12161C);
-
     return Align(
       alignment: Alignment.bottomRight,
       child: Container(
@@ -538,10 +507,7 @@ class _ChatScreenState extends State<ChatScreen> {
           children: [
             Container(
               width: double.infinity,
-              decoration: BoxDecoration(
-                color: const Color(0xFFF27624),
-                borderRadius: BorderRadius.circular(10),
-              ),
+              decoration: BoxDecoration(color: const Color(0xFFF27624), borderRadius: BorderRadius.circular(10)),
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: _sendPing,
@@ -551,50 +517,23 @@ class _ChatScreenState extends State<ChatScreen> {
                     children: [
                       Icon(Icons.notifications_active_rounded, color: Colors.white, size: 20),
                       SizedBox(width: 10),
-                      Text(
-                        'PING!!!',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14),
-                      ),
+                      Text('PING!!!', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 14)),
                     ],
                   ),
                 ),
               ),
             ),
             const SizedBox(height: 4),
-            ListTile(
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              leading: Icon(Icons.location_on_rounded, color: textCol, size: 20),
-              title: Text('Lokasi', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)),
-              onTap: _sendLocationInfo,
-            ),
-            ListTile(
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              leading: Icon(Icons.perm_contact_cal_rounded, color: textCol, size: 20),
-              title: Text('Kontak', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)),
-              onTap: _sendContactInfo,
-            ),
-            ListTile(
-              dense: true,
-              visualDensity: VisualDensity.compact,
-              leading: Icon(Icons.audiotrack_rounded, color: textCol, size: 20),
-              title: Text('Audio', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)),
-              onTap: _toggleVoiceRecord,
-            ),
+            ListTile(dense: true, visualDensity: VisualDensity.compact, leading: Icon(Icons.location_on_rounded, color: textCol, size: 20), title: Text('Lokasi', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)), onTap: _sendLocationInfo),
+            ListTile(dense: true, visualDensity: VisualDensity.compact, leading: Icon(Icons.perm_contact_cal_rounded, color: textCol, size: 20), title: Text('Kontak', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)), onTap: _sendContactInfo),
+            ListTile(dense: true, visualDensity: VisualDensity.compact, leading: Icon(Icons.audiotrack_rounded, color: textCol, size: 20), title: Text('Audio', style: TextStyle(color: textCol, fontWeight: FontWeight.w600)), onTap: _toggleVoiceRecord),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildQuickActionTile({
-    required IconData icon,
-    required String label,
-    required Color circleColor,
-    required VoidCallback onTap,
-    bool isActive = false,
-  }) {
+  Widget _buildQuickActionTile({required IconData icon, required String label, required Color circleColor, required VoidCallback onTap, bool isActive = false}) {
     final isDark = appThemeService.isDarkMode;
     return Expanded(
       child: InkWell(
@@ -608,24 +547,11 @@ class _ChatScreenState extends State<ChatScreen> {
               Container(
                 width: 40,
                 height: 40,
-                decoration: BoxDecoration(
-                  color: circleColor,
-                  shape: BoxShape.circle,
-                  border: isActive ? Border.all(color: Colors.white, width: 2) : null,
-                ),
+                decoration: BoxDecoration(color: circleColor, shape: BoxShape.circle, border: isActive ? Border.all(color: Colors.white, width: 2) : null),
                 child: Icon(icon, color: Colors.white, size: 20),
               ),
               const SizedBox(height: 4),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? Colors.white70 : Colors.black87,
-                ),
-              ),
+              Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: isDark ? Colors.white70 : Colors.black87)),
             ],
           ),
         ),
@@ -635,6 +561,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _contactSub?.cancel();
+    _scrollCtrl.removeListener(_onScrollChanged);
     _recordTimer?.cancel();
     _recorder.dispose();
     _player.dispose();
@@ -650,28 +578,16 @@ class _ChatScreenState extends State<ChatScreen> {
     final inputBarBg = isDark ? const Color(0xFF1A2028) : Colors.white;
     final actionRowBg = isDark ? const Color(0xFF141920) : const Color(0xFFF3F6F9);
     final photoBytes = _tryDecodeBase64(_resolvedPeerPhotoBase64);
-    final initial = _resolvedPeerName.trim().isNotEmpty
-        ? _resolvedPeerName.trim()[0].toUpperCase()
-        : 'T';
+    final initial = _resolvedPeerName.trim().isNotEmpty ? _resolvedPeerName.trim()[0].toUpperCase() : 'T';
 
     return Scaffold(
       appBar: _isSelectionMode
           ? AppBar(
-              leading: IconButton(
-                icon: const Icon(Icons.close_rounded),
-                tooltip: 'Batal pilih',
-                onPressed: _isDeletingMsgs ? null : _clearMsgSelection,
-              ),
+              leading: IconButton(icon: const Icon(Icons.close_rounded), tooltip: 'Batal pilih', onPressed: _isDeletingMsgs ? null : _clearMsgSelection),
               title: Text('${_selectedMsgIds.length} pesan dipilih'),
               actions: [
                 IconButton(
-                  icon: _isDeletingMsgs
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.delete_rounded, color: Colors.redAccent),
+                  icon: _isDeletingMsgs ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.delete_rounded, color: Colors.redAccent),
                   tooltip: 'Hapus Pesan Terpilih',
                   onPressed: _isDeletingMsgs ? null : _deleteSelectedMessages,
                 ),
@@ -687,30 +603,15 @@ class _ChatScreenState extends State<ChatScreen> {
                       radius: 17,
                       backgroundColor: const Color(0xFF0098DA),
                       backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
-                      child: photoBytes == null
-                          ? Text(
-                              initial,
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                            )
-                          : null,
+                      child: photoBytes == null ? Text(initial, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)) : null,
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            _resolvedPeerName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
-                          ),
-                          Text(
-                            'PIN: $_resolvedPeerPin',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11, color: Colors.white70),
-                          ),
+                          Text(_resolvedPeerName, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                          Text('PIN: $_resolvedPeerPin', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.white70)),
                         ],
                       ),
                     ),
@@ -718,21 +619,9 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
               actions: [
-                IconButton(
-                  icon: const Icon(Icons.call),
-                  tooltip: 'Telpon',
-                  onPressed: () => _openCall(false),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.videocam),
-                  tooltip: 'Video Call',
-                  onPressed: () => _openCall(true),
-                ),
-                IconButton(
-                  icon: const Icon(Icons.delete_outline),
-                  tooltip: 'Hapus Chat',
-                  onPressed: _deleteCurrentChat,
-                ),
+                IconButton(icon: const Icon(Icons.call), tooltip: 'Telpon', onPressed: () => _openCall(false)),
+                IconButton(icon: const Icon(Icons.videocam), tooltip: 'Video Call', onPressed: () => _openCall(true)),
+                IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Hapus Chat', onPressed: _deleteCurrentChat),
               ],
             ),
       body: Column(
@@ -747,49 +636,33 @@ class _ChatScreenState extends State<ChatScreen> {
                       if (snapshot.hasError) {
                         return ListView(
                           physics: const ClampingScrollPhysics(),
-                          children: [
-                            SizedBox(
-                              height: MediaQuery.of(context).size.height * 0.55,
-                              child: Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: Text(
-                                    'Gagal memuat pesan: ${snapshot.error}',
-                                    textAlign: TextAlign.center,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                          children: [SizedBox(height: MediaQuery.of(context).size.height * 0.55, child: Center(child: Padding(padding: const EdgeInsets.all(16), child: Text('Gagal memuat pesan: ${snapshot.error}', textAlign: TextAlign.center))))],
                         );
                       }
                       final msgs = snapshot.data ?? [];
                       if (msgs.isNotEmpty) {
                         final newestId = (msgs.last['id'] ?? '').toString();
-                        final hasNewMsg =
-                            !_initialScrolled || msgs.length != _lastCount || (newestId.isNotEmpty && newestId != _lastMsgId);
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          _handleIncomingSound(msgs, myUid);
-                          if (hasNewMsg) {
-                            final isIncoming = newestId != _lastMsgId && (msgs.last['senderUid'] ?? '').toString() != myUid;
-                            _lastCount = msgs.length;
-                            _lastMsgId = newestId;
-                            _scrollToBottom(animated: _initialScrolled, force: isIncoming);
-                            _initialScrolled = true;
-                          }
-                        });
+                        final newestSender = (msgs.last['senderUid'] ?? '').toString();
+                        final hasNewMsg = !_initialScrolled || msgs.length != _lastCount || (newestId.isNotEmpty && newestId != _lastMsgId);
+                        if (hasNewMsg) {
+                          final shouldForce = !_initialScrolled || newestSender == myUid;
+                          final shouldAnimate = _initialScrolled;
+                          _lastCount = msgs.length;
+                          _lastMsgId = newestId;
+                          _initialScrolled = true;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            _handleIncomingSound(msgs, myUid);
+                            _markUnreadMessages(msgs, myUid);
+                            _scrollToBottom(animated: shouldAnimate, force: shouldForce);
+                          });
+                        } else {
+                          WidgetsBinding.instance.addPostFrameCallback((_) => _markUnreadMessages(msgs, myUid));
+                        }
                       }
                       if (msgs.isEmpty) {
                         return ListView(
                           physics: const ClampingScrollPhysics(),
-                          children: [
-                            SizedBox(
-                              height: MediaQuery.of(context).size.height * 0.55,
-                              child: const Center(
-                                child: Text('Mulai percakapan, kirim foto/video/file, atau buka menu Lainnya.'),
-                              ),
-                            ),
-                          ],
+                          children: [SizedBox(height: MediaQuery.of(context).size.height * 0.55, child: const Center(child: Text('Mulai percakapan, kirim foto/video/file, atau buka menu Lainnya.')))],
                         );
                       }
                       return ListView.builder(
@@ -812,61 +685,19 @@ class _ChatScreenState extends State<ChatScreen> {
                           final status = (m['status'] ?? 'D').toString();
                           final isChecked = _selectedMsgIds.contains(msgId);
 
-                          if (!isMe && status == 'D' && msgId.isNotEmpty) {
-                            _chatService.markMessageRead(widget.peerUid, msgId);
-                          }
-
                           Widget contentWidget;
                           if (type == 'voice') {
                             contentWidget = InkWell(
                               onTap: () => _playVoice(msgId, audioBase64),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill,
-                                    color: Colors.white,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    'Voice (${durationSec}s)',
-                                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                                  ),
-                                ],
-                              ),
+                              child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(_playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill, color: Colors.white), const SizedBox(width: 8), Text('Voice (${durationSec}s)', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600))]),
                             );
                           } else if (type == 'photo' && mediaBase64.isNotEmpty) {
-                            try {
-                              contentWidget = Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child: Image.memory(
-                                      base64Decode(mediaBase64),
-                                      width: 190,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                  if (text.isNotEmpty) ...[
-                                    const SizedBox(height: 4),
-                                    Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
-                                  ],
-                                ],
-                              );
-                            } catch (_) {
-                              contentWidget = Text(text, style: const TextStyle(color: Colors.white));
-                            }
+                            final imgBytes = _tryDecodeBase64(mediaBase64);
+                            contentWidget = imgBytes != null
+                                ? Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(imgBytes, width: 190, fit: BoxFit.cover)), if (text.isNotEmpty) ...[const SizedBox(height: 4), Text(text, style: const TextStyle(color: Colors.white, fontSize: 12))]])
+                                : Text(text, style: const TextStyle(color: Colors.white));
                           } else {
-                            contentWidget = Text(
-                              text,
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
-                                fontSize: isPing ? 16 : 14,
-                              ),
-                            );
+                            contentWidget = Text(text, style: TextStyle(color: Colors.white, fontWeight: isPing ? FontWeight.w900 : FontWeight.normal, fontSize: isPing ? 16 : 14));
                           }
 
                           return InkWell(
@@ -885,52 +716,30 @@ class _ChatScreenState extends State<ChatScreen> {
                                 mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
                                 children: [
                                   if (_isSelectionMode && !isMe)
-                                    Padding(
-                                      padding: const EdgeInsets.only(right: 6),
-                                      child: Icon(
-                                        isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                        color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
-                                        size: 20,
-                                      ),
-                                    ),
+                                    Padding(padding: const EdgeInsets.only(right: 6), child: Icon(isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: isChecked ? const Color(0xFF0098DA) : Colors.grey, size: 20)),
                                   Flexible(
                                     child: Container(
                                       margin: const EdgeInsets.only(bottom: 6),
                                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                       constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.75),
                                       decoration: BoxDecoration(
-                                        color: isPing
-                                            ? const Color(0xFFF27624)
-                                            : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
+                                        color: isPing ? const Color(0xFFF27624) : (isMe ? const Color(0xFF005C8A) : const Color(0xFF232A35)),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
                                         children: [
                                           contentWidget,
-                                          const SizedBox(height: 4),
-                                          if (isMe)
-                                            Text(
-                                              status,
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.bold,
-                                                color: status == 'R' ? Colors.lightGreenAccent : Colors.white70,
-                                              ),
-                                            ),
+                                          if (isMe) ...[
+                                            const SizedBox(height: 4),
+                                            Text(status, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: status == 'R' ? Colors.lightGreenAccent : Colors.white70)),
+                                          ],
                                         ],
                                       ),
                                     ),
                                   ),
                                   if (_isSelectionMode && isMe)
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 6),
-                                      child: Icon(
-                                        isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                                        color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
-                                        size: 20,
-                                      ),
-                                    ),
+                                    Padding(padding: const EdgeInsets.only(left: 6), child: Icon(isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: isChecked ? const Color(0xFF0098DA) : Colors.grey, size: 20)),
                                 ],
                               ),
                             ),
@@ -940,6 +749,19 @@ class _ChatScreenState extends State<ChatScreen> {
                     },
                   ),
                 ),
+                if (_showScrollToBottom)
+                  Positioned(
+                    right: 14,
+                    bottom: 14,
+                    child: FloatingActionButton.small(
+                      heroTag: 'chat_scroll_bottom',
+                      backgroundColor: const Color(0xFF0098DA),
+                      foregroundColor: Colors.white,
+                      tooltip: 'Ke pesan terbaru',
+                      onPressed: () => _scrollToBottom(animated: true, force: true),
+                      child: const Icon(Icons.keyboard_arrow_down_rounded),
+                    ),
+                  ),
                 if (_showMoreMenu) _buildMoreMenuPopup(isDark),
               ],
             ),
@@ -949,10 +771,7 @@ class _ChatScreenState extends State<ChatScreen> {
               width: double.infinity,
               color: Colors.red.withOpacity(0.2),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: Text(
-                'Merekam voice... ${_recordSec}s (tekan ikon mic lagi untuk kirim)',
-                style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600),
-              ),
+              child: Text('Merekam voice... ${_recordSec}s (tekan ikon mic lagi untuk kirim)', style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600)),
             ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -962,10 +781,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF12161C) : const Color(0xFFF1F5F9),
-                      borderRadius: BorderRadius.circular(24),
-                    ),
+                    decoration: BoxDecoration(color: isDark ? const Color(0xFF12161C) : const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(24)),
                     child: Row(
                       children: [
                         Expanded(
@@ -973,38 +789,19 @@ class _ChatScreenState extends State<ChatScreen> {
                             controller: _msgCtrl,
                             textInputAction: TextInputAction.send,
                             onTap: () {
-                              if (_showEmoji || _showMoreMenu) {
-                                setState(() {
-                                  _showEmoji = false;
-                                  _showMoreMenu = false;
-                                });
-                              }
+                              if (_showEmoji || _showMoreMenu) setState(() { _showEmoji = false; _showMoreMenu = false; });
                             },
                             onSubmitted: (_) => _sendText(),
-                            decoration: const InputDecoration(
-                              hintText: 'Tulis pesan...',
-                              border: InputBorder.none,
-                            ),
+                            decoration: const InputDecoration(hintText: 'Tulis pesan...', border: InputBorder.none),
                           ),
                         ),
-                        IconButton(
-                          icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded),
-                          color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA),
-                          tooltip: 'Voice',
-                          onPressed: _toggleVoiceRecord,
-                        ),
+                        IconButton(icon: Icon(_isRecording ? Icons.stop_rounded : Icons.mic_rounded), color: _isRecording ? Colors.redAccent : const Color(0xFF0098DA), tooltip: 'Voice', onPressed: _toggleVoiceRecord),
                       ],
                     ),
                   ),
                 ),
                 const SizedBox(width: 8),
-                CircleAvatar(
-                  backgroundColor: const Color(0xFF0098DA),
-                  child: IconButton(
-                    icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20),
-                    onPressed: _sendText,
-                  ),
-                ),
+                CircleAvatar(backgroundColor: const Color(0xFF0098DA), child: IconButton(icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20), onPressed: _sendText)),
               ],
             ),
           ),
@@ -1013,58 +810,15 @@ class _ChatScreenState extends State<ChatScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             child: Row(
               children: [
-                _buildQuickActionTile(
-                  icon: Icons.emoji_emotions_rounded,
-                  label: 'Emoji',
-                  circleColor: const Color(0xFFEAB308),
-                  isActive: _showEmoji,
-                  onTap: () {
-                    FocusScope.of(context).unfocus();
-                    setState(() {
-                      _showEmoji = !_showEmoji;
-                      _showMoreMenu = false;
-                    });
-                  },
-                ),
-                _buildQuickActionTile(
-                  icon: Icons.photo_rounded,
-                  label: 'Foto',
-                  circleColor: const Color(0xFFF27624),
-                  onTap: _sendPhoto,
-                ),
-                _buildQuickActionTile(
-                  icon: Icons.videocam_rounded,
-                  label: 'Video',
-                  circleColor: const Color(0xFF0098DA),
-                  onTap: _sendVideo,
-                ),
-                _buildQuickActionTile(
-                  icon: Icons.attach_file_rounded,
-                  label: 'File',
-                  circleColor: const Color(0xFF10B981),
-                  onTap: _sendFile,
-                ),
-                _buildQuickActionTile(
-                  icon: Icons.more_horiz_rounded,
-                  label: 'Lainnya',
-                  circleColor: isDark ? const Color(0xFF334155) : const Color(0xFF64748B),
-                  isActive: _showMoreMenu,
-                  onTap: () {
-                    FocusScope.of(context).unfocus();
-                    setState(() {
-                      _showMoreMenu = !_showMoreMenu;
-                      _showEmoji = false;
-                    });
-                  },
-                ),
+                _buildQuickActionTile(icon: Icons.emoji_emotions_rounded, label: 'Emoji', circleColor: const Color(0xFFEAB308), isActive: _showEmoji, onTap: () { FocusScope.of(context).unfocus(); setState(() { _showEmoji = !_showEmoji; _showMoreMenu = false; }); }),
+                _buildQuickActionTile(icon: Icons.photo_rounded, label: 'Foto', circleColor: const Color(0xFFF27624), onTap: _sendPhoto),
+                _buildQuickActionTile(icon: Icons.videocam_rounded, label: 'Video', circleColor: const Color(0xFF0098DA), onTap: _sendVideo),
+                _buildQuickActionTile(icon: Icons.attach_file_rounded, label: 'File', circleColor: const Color(0xFF10B981), onTap: _sendFile),
+                _buildQuickActionTile(icon: Icons.more_horiz_rounded, label: 'Lainnya', circleColor: isDark ? const Color(0xFF334155) : const Color(0xFF64748B), isActive: _showMoreMenu, onTap: () { FocusScope.of(context).unfocus(); setState(() { _showMoreMenu = !_showMoreMenu; _showEmoji = false; }); }),
               ],
             ),
           ),
-          if (_showEmoji)
-            EmojiPickerBar(
-              isDark: isDark,
-              onEmojiSelected: _insertEmoji,
-            ),
+          if (_showEmoji) EmojiPickerBar(isDark: isDark, onEmojiSelected: _insertEmoji),
         ],
       ),
     );

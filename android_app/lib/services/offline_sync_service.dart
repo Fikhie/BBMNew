@@ -137,6 +137,44 @@ class OfflineSyncService {
               mediaBase64: payload['mediaBase64']?.toString(),
               mediaName: payload['mediaName']?.toString(),
             );
+          } else if (type == 'send_group_message') {
+            final groupId = (payload['groupId'] ?? '').toString();
+            final localMsgId = (payload['localMsgId'] ?? '').toString();
+            final remoteId = await _chatService.sendGroupMessage(
+              groupId: groupId,
+              text: (payload['text'] ?? '').toString(),
+              senderName: payload['senderName']?.toString(),
+              senderPin: payload['senderPin']?.toString(),
+              isPing: payload['isPing'] == true,
+              audioBase64: payload['audioBase64']?.toString(),
+              audioDurationSec: payload['audioDurationSec'] is int ? payload['audioDurationSec'] as int : null,
+              mediaType: payload['mediaType']?.toString(),
+              mediaBase64: payload['mediaBase64']?.toString(),
+              mediaName: payload['mediaName']?.toString(),
+              fromSyncQueue: true,
+            );
+            if (localMsgId.isNotEmpty) {
+              await _local.markGroupMessageSynced(groupId, localMsgId, remoteId);
+            }
+          } else if (type == 'create_group') {
+            await _chatService.createGroup(
+              name: (payload['name'] ?? '').toString(),
+              description: (payload['description'] ?? '').toString(),
+              fromSyncQueue: true,
+            );
+          } else if (type == 'update_group_info') {
+            await _chatService.updateGroupInfo(
+              groupId: (payload['groupId'] ?? '').toString(),
+              name: payload['name']?.toString(),
+              description: payload['description']?.toString(),
+              photoBase64: payload['photoBase64']?.toString(),
+              fromSyncQueue: true,
+            );
+          } else if (type == 'delete_group') {
+            await _chatService.deleteGroup(
+              (payload['groupId'] ?? '').toString(),
+              fromSyncQueue: true,
+            );
           } else if (type == 'create_status') {
             await _chatService.createStatus(payload);
           } else if (type == 'delete_status') {

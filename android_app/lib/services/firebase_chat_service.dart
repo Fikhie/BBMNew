@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -34,18 +33,12 @@ class FirebaseChatService {
   static bool canPlayNotificationForMessage(String uniqueKey) {
     final cleanKey = uniqueKey.trim();
     if (cleanKey.isEmpty) return false;
-    if (_notifiedSoundMsgIds.contains(cleanKey)) {
-      return false;
-    }
+    if (_notifiedSoundMsgIds.contains(cleanKey)) return false;
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final prevForKey = _lastSoundPlayedMsByKey[cleanKey] ?? 0;
-    if (nowMs - prevForKey < 2000) {
-      return false;
-    }
-    if (nowMs - _globalLastSoundMs < 450) {
-      return false;
-    }
+    if (nowMs - prevForKey < 2000) return false;
+    if (nowMs - _globalLastSoundMs < 450) return false;
 
     _notifiedSoundMsgIds.add(cleanKey);
     _lastSoundPlayedMsByKey[cleanKey] = nowMs;
@@ -74,14 +67,11 @@ class FirebaseChatService {
     return '${sorted[0]}_${sorted[1]}';
   }
 
-  String _normalizePin(String rawPin) {
-    return rawPin.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
-  }
+  String _normalizePin(String rawPin) => _local.normalizePin(rawPin);
 
   String _formatConnectionError(Object error, String prefix) {
     final raw = error.toString().trim();
-    if (raw.isEmpty) return prefix;
-    return '$prefix: $raw';
+    return raw.isEmpty ? prefix : '$prefix: $raw';
   }
 
   String _hiddenPeersPrefKey(String uid) => 'tau_hidden_chat_peers_v1_$uid';
@@ -146,13 +136,9 @@ class FirebaseChatService {
       return Stream.value(const <String>{});
     }
     return Stream<Set<String>>.multi((controller) async {
-      if (!controller.isClosed) {
-        controller.add(await getHiddenMessageIds(peerUid));
-      }
+      if (!controller.isClosed) controller.add(await getHiddenMessageIds(peerUid));
       final sub = _local.changes.listen((_) async {
-        if (!controller.isClosed) {
-          controller.add(await getHiddenMessageIds(peerUid));
-        }
+        if (!controller.isClosed) controller.add(await getHiddenMessageIds(peerUid));
       });
       controller.onCancel = () => sub.cancel();
     });
@@ -169,14 +155,14 @@ class FirebaseChatService {
       final current = (prefs.getStringList(key) ?? const <String>[]).toSet();
       current.addAll(cleanIds);
       await prefs.setStringList(key, current.toList());
-      await _local.enqueuePendingOp({'type': 'hide_messages', 'payload': {'chatId': chatId, 'ids': cleanIds.toList()}});
+      await _local.enqueuePendingOp({
+        'type': 'hide_messages',
+        'payload': {'chatId': chatId, 'ids': cleanIds.toList()},
+      });
     } catch (_) {}
   }
 
-  Future<void> deleteMessageForEveryone({
-    required String peerUid,
-    required String messageId,
-  }) async {
+  Future<void> deleteMessageForEveryone({required String peerUid, required String messageId}) async {
     if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
     final cleanPeer = peerUid.trim();
     final cleanId = messageId.trim();
@@ -201,11 +187,7 @@ class FirebaseChatService {
     });
   }
 
-  Future<void> editMessage({
-    required String peerUid,
-    required String messageId,
-    required String newText,
-  }) async {
+  Future<void> editMessage({required String peerUid, required String messageId, required String newText}) async {
     if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
     final cleanPeer = peerUid.trim();
     final cleanId = messageId.trim();
@@ -282,8 +264,8 @@ class FirebaseChatService {
 
   Future<void> recordCallLog({
     required String peerUid,
-    required String callType, // 'audio' | 'video'
-    required String direction, // 'outgoing' | 'incoming' | 'missed'
+    required String callType,
+    required String direction,
     int durationSec = 0,
   }) async {
     if (currentUid.isEmpty || peerUid.trim().isEmpty) return;
@@ -525,6 +507,9 @@ class FirebaseChatService {
     return Stream<List<Map<String, dynamic>>>.multi((controller) async {
       final cached = await _local.getContacts();
       if (cached.isNotEmpty && !controller.isClosed) controller.add(cached);
+      final localSub = _local.changes.listen((_) async {
+        if (!controller.isClosed) controller.add(await _local.getContacts());
+      });
       final sub = _contactsRef.onValue.listen((event) async {
         if (!event.snapshot.exists || event.snapshot.value is! Map) {
           if (!controller.isClosed) controller.add(await _local.getContacts());
@@ -539,7 +524,10 @@ class FirebaseChatService {
         await _local.upsertContacts(list);
         if (!controller.isClosed) controller.add(await _local.getContacts());
       });
-      controller.onCancel = () => sub.cancel();
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
     });
   }
 
@@ -551,7 +539,10 @@ class FirebaseChatService {
         if (controller.isClosed) return;
         final hiddenPeers = await getHiddenChatPeers();
         final resolved = await _local.getChatsResolved();
-        final source = latestContacts.isNotEmpty ? latestContacts : resolved;
+        final idx = await _local.contactIndexes();
+        final source = latestContacts.isNotEmpty
+            ? latestContacts.map((c) => _local.applyMasterContact(c, idx['byUid']!, idx['byPin']!)).toList()
+            : resolved;
         controller.add(source.where((c) {
           final uid = (c['uid'] ?? '').toString().trim();
           return uid.isNotEmpty && !hiddenPeers.contains(uid);
@@ -681,37 +672,94 @@ class FirebaseChatService {
     return admins is Map && admins[uid.trim()] == true;
   }
 
-  Stream<List<Map<String, dynamic>>> streamGroups() => _groupsRef.onValue.map((event) {
-        if (!event.snapshot.exists || event.snapshot.value is! Map) return <Map<String, dynamic>>[];
+  Stream<List<Map<String, dynamic>>> streamGroups() {
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      final cached = await _local.getGroupsResolved();
+      if (!controller.isClosed) controller.add(cached);
+      final localSub = _local.changes.listen((_) async {
+        if (!controller.isClosed) controller.add(await _local.getGroupsResolved());
+      });
+      final sub = _groupsRef.onValue.listen((event) async {
+        if (!event.snapshot.exists || event.snapshot.value is! Map) {
+          if (!controller.isClosed) controller.add(await _local.getGroupsResolved());
+          return;
+        }
         final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-        return raw.entries.where((e) => e.value is Map).map((e) {
+        final list = raw.entries.where((e) => e.value is Map).map((e) {
           final m = Map<String, dynamic>.from(e.value as Map);
           m['id'] = e.key.toString();
           return m;
         }).toList();
+        await _local.saveGroups(list);
+        if (!controller.isClosed) controller.add(await _local.getGroupsResolved());
       });
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
+    });
+  }
 
-  Future<void> createGroup({required String name, required String description}) async {
+  Future<void> createGroup({
+    required String name,
+    required String description,
+    bool fromSyncQueue = false,
+  }) async {
     if (currentUid.isEmpty) return;
-    await _groupsRef.push().set({
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final localId = 'local_grp_$nowMs';
+    final payload = {
+      'id': localId,
       'name': name.trim(),
       'description': description.trim(),
       'ownerUid': currentUid,
       'admins': {currentUid: true},
       'members': {currentUid: true},
       'lastMessage': 'Grup dibuat',
-      'updatedAt': ServerValue.timestamp,
-    });
+      'updatedAt': nowMs,
+      'pendingSync': !fromSyncQueue,
+    };
+    await _local.upsertGroup(payload);
+
+    try {
+      await _groupsRef.push().set({
+        'name': name.trim(),
+        'description': description.trim(),
+        'ownerUid': currentUid,
+        'admins': {currentUid: true},
+        'members': {currentUid: true},
+        'lastMessage': 'Grup dibuat',
+        'updatedAt': ServerValue.timestamp,
+      });
+      await _local.removeGroupLocal(localId);
+    } catch (_) {
+      if (!fromSyncQueue) {
+        await _local.enqueuePendingOp({
+          'type': 'create_group',
+          'payload': {'name': name.trim(), 'description': description.trim()},
+        });
+      }
+    }
   }
 
-  Future<void> deleteGroup(String groupId) async {
+  Future<void> deleteGroup(String groupId, {bool fromSyncQueue = false}) async {
     final cleanId = groupId.trim();
     if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
     if (cleanId.isEmpty) throw Exception('ID group tidak valid.');
-    await _groupsRef.child(cleanId).remove();
+    await _local.removeGroupLocal(cleanId);
     try {
-      await _groupMessagesRef.child(cleanId).remove();
-    } catch (_) {}
+      await _groupsRef.child(cleanId).remove();
+      try {
+        await _groupMessagesRef.child(cleanId).remove();
+      } catch (_) {}
+    } catch (_) {
+      if (!fromSyncQueue) {
+        await _local.enqueuePendingOp({
+          'type': 'delete_group',
+          'payload': {'groupId': cleanId},
+        });
+      }
+    }
   }
 
   Future<void> postStatus({required String authorName, required String authorPin, required String content, String mood = 'Online'}) async {
@@ -752,40 +800,60 @@ class FirebaseChatService {
 
   Future<void> updateProfileName(String newName) async {
     if (currentUid.isEmpty || newName.trim().isEmpty) return;
+    await _local.upsertContacts([{'uid': currentUid, 'name': newName.trim()}]);
     await _usersRef.child(currentUid).update({'name': newName.trim(), 'updatedAt': ServerValue.timestamp});
   }
 
   Future<void> deleteMultipleChats(Iterable<String> peerUids) async {
-    // Hanya sembunyikan chat secara lokal; jangan hapus /chats/$chatId global agar lawan bicara tidak kehilangan riwayat
     await hideChatPeers(peerUids);
   }
 
-  // --- Compatibility methods for legacy screens (v9) ---
+  // --- Group Messages (Offline-first + Master Contact Dynamic Resolution) ---
   Stream<List<Map<String, dynamic>>> streamGroupMessages(String groupId) {
     final cleanId = groupId.trim();
     if (cleanId.isEmpty) return Stream.value(const <Map<String, dynamic>>[]);
-    return _groupMessagesRef.child(cleanId).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value is! Map) {
-        return const <Map<String, dynamic>>[];
-      }
-      final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
-      final list = <Map<String, dynamic>>[];
-      for (final e in raw.entries) {
-        if (e.value is! Map) continue;
-        final item = Map<String, dynamic>.from(e.value as Map);
-        item['id'] = e.key.toString();
-        list.add(item);
-      }
-      list.sort((a, b) {
-        final ta = (a['timestamp'] is int) ? a['timestamp'] as int : 0;
-        final tb = (b['timestamp'] is int) ? b['timestamp'] as int : 0;
-        return ta.compareTo(tb);
+    return Stream<List<Map<String, dynamic>>>.multi((controller) async {
+      final cached = await _local.getGroupMessages(cleanId);
+      if (!controller.isClosed) controller.add(cached);
+
+      final localSub = _local.changes.listen((_) async {
+        if (!controller.isClosed) {
+          controller.add(await _local.getGroupMessages(cleanId));
+        }
       });
-      return list;
+
+      final sub = _groupMessagesRef.child(cleanId).onValue.listen((event) async {
+        if (!event.snapshot.exists || event.snapshot.value is! Map) {
+          if (!controller.isClosed) controller.add(await _local.getGroupMessages(cleanId));
+          return;
+        }
+        final raw = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
+        final list = <Map<String, dynamic>>[];
+        for (final e in raw.entries) {
+          if (e.value is! Map) continue;
+          final item = Map<String, dynamic>.from(e.value as Map);
+          item['id'] = e.key.toString();
+          item['pendingSync'] = false;
+          list.add(item);
+        }
+        await _local.upsertGroupMessages(cleanId, list);
+        if (!controller.isClosed) {
+          controller.add(await _local.getGroupMessages(cleanId));
+        }
+      }, onError: (_) async {
+        if (!controller.isClosed) {
+          controller.add(await _local.getGroupMessages(cleanId));
+        }
+      });
+
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
     });
   }
 
-  Future<void> sendGroupMessage({
+  Future<String> sendGroupMessage({
     required String groupId,
     required String text,
     String? senderName,
@@ -796,10 +864,12 @@ class FirebaseChatService {
     String? mediaType,
     String? mediaBase64,
     String? mediaName,
+    bool fromSyncQueue = false,
   }) async {
     if (currentUid.isEmpty) throw Exception('Sesi login tidak aktif.');
     final cleanId = groupId.trim();
-    if (cleanId.isEmpty) return;
+    if (cleanId.isEmpty) return '';
+
     final me = await _getCurrentUserProfile();
     final resolvedName = (senderName ?? '').trim().isNotEmpty
         ? senderName!.trim()
@@ -808,8 +878,11 @@ class FirebaseChatService {
         ? _normalizePin(senderPin!)
         : _normalizePin((me?['pin'] ?? '').toString());
     final bodyText = isPing ? 'PING!!!' : text.trim();
-    final msgRef = _groupMessagesRef.child(cleanId).push();
-    await msgRef.set({
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final localMsgId = 'local_gmsg_$nowMs';
+
+    final localPayload = <String, dynamic>{
+      'id': localMsgId,
       'senderUid': currentUid,
       'senderName': resolvedName,
       'senderPin': resolvedPin,
@@ -820,14 +893,63 @@ class FirebaseChatService {
       'mediaBase64': mediaBase64 ?? '',
       'mediaName': mediaName ?? '',
       'isPing': isPing,
-      'status': 'D',
-      'timestamp': ServerValue.timestamp,
-    });
-    await _groupsRef.child(cleanId).update({
+      'status': fromSyncQueue ? 'D' : 'PENDING',
+      'pendingSync': !fromSyncQueue,
+      'timestamp': nowMs,
+    };
+    await _local.upsertGroupMessages(cleanId, [localPayload]);
+    await _local.upsertGroup({
+      'id': cleanId,
       'lastMessage': bodyText,
       'lastSenderUid': currentUid,
-      'updatedAt': ServerValue.timestamp,
+      'updatedAt': nowMs,
     });
+
+    try {
+      final msgRef = _groupMessagesRef.child(cleanId).push();
+      await msgRef.set({
+        'senderUid': currentUid,
+        'senderName': resolvedName,
+        'senderPin': resolvedPin,
+        'type': isPing ? 'ping' : ((mediaType ?? '').isNotEmpty ? mediaType : 'text'),
+        'text': bodyText,
+        'audioBase64': audioBase64 ?? '',
+        'audioDurationSec': audioDurationSec ?? 0,
+        'mediaBase64': mediaBase64 ?? '',
+        'mediaName': mediaName ?? '',
+        'isPing': isPing,
+        'status': 'D',
+        'timestamp': ServerValue.timestamp,
+      });
+      await _groupsRef.child(cleanId).update({
+        'lastMessage': bodyText,
+        'lastSenderUid': currentUid,
+        'updatedAt': ServerValue.timestamp,
+      });
+      final remoteId = msgRef.key ?? localMsgId;
+      await _local.markGroupMessageSynced(cleanId, localMsgId, remoteId);
+      return remoteId;
+    } catch (_) {
+      if (!fromSyncQueue) {
+        await _local.enqueuePendingOp({
+          'type': 'send_group_message',
+          'payload': {
+            'groupId': cleanId,
+            'localMsgId': localMsgId,
+            'text': bodyText,
+            'senderName': resolvedName,
+            'senderPin': resolvedPin,
+            'isPing': isPing,
+            'audioBase64': audioBase64 ?? '',
+            'audioDurationSec': audioDurationSec ?? 0,
+            'mediaType': mediaType ?? '',
+            'mediaBase64': mediaBase64 ?? '',
+            'mediaName': mediaName ?? '',
+          },
+        });
+      }
+      return localMsgId;
+    }
   }
 
   Future<void> deleteContact(String uid) async {
@@ -928,15 +1050,34 @@ class FirebaseChatService {
     } catch (_) {}
   }
 
-
   Stream<Map<String, dynamic>?> streamGroupById(String groupId) {
     final cleanId = groupId.trim();
     if (cleanId.isEmpty) return Stream.value(null);
-    return _groupsRef.child(cleanId).onValue.map((event) {
-      if (!event.snapshot.exists || event.snapshot.value is! Map) return null;
-      final data = Map<String, dynamic>.from(event.snapshot.value as Map);
-      data['id'] = cleanId;
-      return data;
+    return Stream<Map<String, dynamic>?>.multi((controller) async {
+      final cached = await _local.getGroupById(cleanId);
+      if (cached != null && !controller.isClosed) controller.add(cached);
+
+      final localSub = _local.changes.listen((_) async {
+        final latest = await _local.getGroupById(cleanId);
+        if (latest != null && !controller.isClosed) controller.add(latest);
+      });
+
+      final sub = _groupsRef.child(cleanId).onValue.listen((event) async {
+        if (!event.snapshot.exists || event.snapshot.value is! Map) {
+          final fallback = await _local.getGroupById(cleanId);
+          if (!controller.isClosed) controller.add(fallback);
+          return;
+        }
+        final data = Map<String, dynamic>.from(event.snapshot.value as Map);
+        data['id'] = cleanId;
+        await _local.upsertGroup(data);
+        if (!controller.isClosed) controller.add(data);
+      });
+
+      controller.onCancel = () {
+        localSub.cancel();
+        sub.cancel();
+      };
     });
   }
 
@@ -945,28 +1086,43 @@ class FirebaseChatService {
     String? name,
     String? description,
     String? photoBase64,
+    bool fromSyncQueue = false,
   }) async {
     final cleanId = groupId.trim();
     if (currentUid.isEmpty || cleanId.isEmpty) return;
-    final updates = <String, dynamic>{
-      'updatedAt': ServerValue.timestamp,
+
+    final localPatch = <String, dynamic>{
+      'id': cleanId,
+      'updatedAt': DateTime.now().millisecondsSinceEpoch,
     };
-    if (name != null && name.trim().isNotEmpty) {
-      updates['name'] = name.trim();
+    if (name != null && name.trim().isNotEmpty) localPatch['name'] = name.trim();
+    if (description != null) localPatch['description'] = description.trim();
+    if (photoBase64 != null) localPatch['photoBase64'] = photoBase64;
+    await _local.upsertGroup(localPatch);
+
+    final updates = <String, dynamic>{'updatedAt': ServerValue.timestamp};
+    if (name != null && name.trim().isNotEmpty) updates['name'] = name.trim();
+    if (description != null) updates['description'] = description.trim();
+    if (photoBase64 != null) updates['photoBase64'] = photoBase64;
+
+    try {
+      await _groupsRef.child(cleanId).update(updates);
+    } catch (_) {
+      if (!fromSyncQueue) {
+        await _local.enqueuePendingOp({
+          'type': 'update_group_info',
+          'payload': {
+            'groupId': cleanId,
+            if (name != null) 'name': name.trim(),
+            if (description != null) 'description': description.trim(),
+            if (photoBase64 != null) 'photoBase64': photoBase64,
+          },
+        });
+      }
     }
-    if (description != null) {
-      updates['description'] = description.trim();
-    }
-    if (photoBase64 != null) {
-      updates['photoBase64'] = photoBase64;
-    }
-    await _groupsRef.child(cleanId).update(updates);
   }
 
-  Future<void> addGroupMemberByPin({
-    required String groupId,
-    required String pin,
-  }) async {
+  Future<void> addGroupMemberByPin({required String groupId, required String pin}) async {
     final cleanId = groupId.trim();
     if (currentUid.isEmpty || cleanId.isEmpty) throw Exception('Sesi atau ID grup tidak valid.');
     final user = await findUserByPin(pin);
@@ -977,11 +1133,7 @@ class FirebaseChatService {
     await _groupsRef.child(cleanId).update({'updatedAt': ServerValue.timestamp});
   }
 
-
-  Future<void> addGroupMemberByUid({
-    required String groupId,
-    required String memberUid,
-  }) async {
+  Future<void> addGroupMemberByUid({required String groupId, required String memberUid}) async {
     final cleanId = groupId.trim();
     final cleanUid = memberUid.trim();
     if (currentUid.isEmpty || cleanId.isEmpty || cleanUid.isEmpty) {
@@ -991,10 +1143,7 @@ class FirebaseChatService {
     await _groupsRef.child(cleanId).update({'updatedAt': ServerValue.timestamp});
   }
 
-  Future<void> removeGroupMember({
-    required String groupId,
-    required String memberUid,
-  }) async {
+  Future<void> removeGroupMember({required String groupId, required String memberUid}) async {
     final cleanId = groupId.trim();
     final cleanUid = memberUid.trim();
     if (currentUid.isEmpty || cleanId.isEmpty || cleanUid.isEmpty) {
@@ -1029,15 +1178,16 @@ class FirebaseChatService {
   Future<Map<String, dynamic>?> getUserByUid(String uid) async {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) return null;
+    final local = await _local.findContact(uid: cleanUid);
     try {
       final snap = await _usersRef.child(cleanUid).get();
       if (snap.exists && snap.value is Map) {
         final data = Map<String, dynamic>.from(snap.value as Map);
         data['uid'] = cleanUid;
+        await _local.upsertContacts([data]);
         return data;
       }
     } catch (_) {}
-    return _local.findContact(uid: cleanUid);
+    return local;
   }
-
 }
