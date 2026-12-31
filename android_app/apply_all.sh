@@ -10,6 +10,7 @@ for f in \
   "lib/services/tau_notification_service.dart" \
   "lib/services/tau_notification_and_timeline.dart" \
   "lib/screens/home_screen.dart" \
+  "lib/screens/tau_status_screen.dart" \
   "lib/screens/group_chat_screen.dart" \
   "lib/screens/chat_detail_screen.dart" \
   "lib/screens/chat_screen.dart" \
