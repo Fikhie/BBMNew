@@ -47,6 +47,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
 
   String _prayerCity = 'Lumajang';
   Map<String, String> _todayPrayer = const {
+    'Imsak': '04:05',
     'Subuh': '04:15',
     'Dzuhur': '11:45',
     'Ashar': '15:05',
@@ -185,89 +186,160 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
     }
   }
 
+  String _formatIndoDate(DateTime dt) {
+    const months = [
+      'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+      'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
+    ];
+    final mName = (dt.month >= 1 && dt.month <= 12) ? months[dt.month - 1] : '${dt.month}';
+    return '${dt.day} $mName ${dt.year}';
+  }
+
   Future<void> _openPrayerMenuSheet() async {
-    final cities = await _prayerService.getCities();
+    final allCities = await _prayerService.getCities();
     String selectedCity = _prayerCity;
     bool alarmOn = _prayerAlarmEnabled;
+    String cityQuery = '';
+    final searchCtrl = TextEditingController();
 
     if (!mounted) return;
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setSheetState) => SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Pengaturan Jadwal Sholat',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: cities.containsKey(selectedCity) ? selectedCity : cities.keys.first,
-                  decoration: const InputDecoration(
-                    labelText: 'Lokasi Kota / Kabupaten',
-                    border: OutlineInputBorder(),
+        builder: (context, setSheetState) {
+          final filteredCities = allCities.keys
+              .where((c) => cityQuery.isEmpty || c.toLowerCase().contains(cityQuery))
+              .toList();
+
+          return SafeArea(
+            child: Padding(
+              padding: EdgeInsets.only(
+                left: 16,
+                right: 16,
+                top: 14,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 18,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Pengaturan Jadwal Sholat',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      Text(
+                        selectedCity,
+                        style: const TextStyle(fontSize: 12, color: Color(0xFF00A2E8), fontWeight: FontWeight.w700),
+                      ),
+                    ],
                   ),
-                  items: cities.keys
-                      .map((c) => DropdownMenuItem<String>(value: c, child: Text(c)))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) setSheetState(() => selectedCity = val);
-                  },
-                ),
-                const SizedBox(height: 10),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Aktifkan Alarm Waktu Sholat'),
-                  subtitle: const Text('Notifikasi otomatis saat masuk waktu sholat'),
-                  value: alarmOn,
-                  onChanged: (val) => setSheetState(() => alarmOn = val),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      final now = DateTime.now();
-                      final cityChanged = selectedCity != _prayerCity;
-                      await _prayerService.setSelectedCity(selectedCity);
-                      await _prayerService.setAlarmEnabled(alarmOn);
-                      if (ctx.mounted) Navigator.pop(ctx);
-                      if (!mounted) return;
-                      setState(() {
-                        _prayerCity = selectedCity;
-                        _prayerAlarmEnabled = alarmOn;
-                        _loadingPrayer = true;
-                      });
-                      try {
-                        await _prayerService.downloadMonthSchedule(
-                          cityName: selectedCity,
-                          year: now.year,
-                          month: now.month,
-                        );
-                        await _syncPrayerSchedule(forceDownload: false);
-                        if (mounted && cityChanged) {
-                          ScaffoldMessenger.of(this.context).showSnackBar(
-                            SnackBar(content: Text('Jadwal 1 bulan $selectedCity disinkronkan offline.')),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: searchCtrl,
+                    decoration: InputDecoration(
+                      hintText: 'Cari kota / kabupaten...',
+                      prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                      suffixIcon: cityQuery.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.clear_rounded, size: 18),
+                              onPressed: () {
+                                searchCtrl.clear();
+                                setSheetState(() => cityQuery = '');
+                              },
+                            )
+                          : null,
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                    ),
+                    onChanged: (v) => setSheetState(() => cityQuery = v.trim().toLowerCase()),
+                  ),
+                  const SizedBox(height: 8),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 190),
+                    child: filteredCities.isEmpty
+                        ? const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 16),
+                            child: Center(child: Text('Lokasi tidak ditemukan.')),
+                          )
+                        : ListView.builder(
+                            shrinkWrap: true,
+                            itemCount: filteredCities.length,
+                            itemBuilder: (_, idx) {
+                              final city = filteredCities[idx];
+                              final active = city == selectedCity;
+                              return ListTile(
+                                dense: true,
+                                title: Text(
+                                  city,
+                                  style: TextStyle(
+                                    fontWeight: active ? FontWeight.bold : FontWeight.normal,
+                                    color: active ? const Color(0xFF00A2E8) : null,
+                                  ),
+                                ),
+                                trailing: active
+                                    ? const Icon(Icons.check_circle_rounded, color: Color(0xFF00A2E8), size: 18)
+                                    : null,
+                                onTap: () => setSheetState(() => selectedCity = city),
+                              );
+                            },
+                          ),
+                  ),
+                  const Divider(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Aktifkan Alarm Waktu Sholat'),
+                    subtitle: const Text('Notifikasi otomatis saat masuk imsak & waktu sholat'),
+                    value: alarmOn,
+                    onChanged: (val) => setSheetState(() => alarmOn = val),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        final now = DateTime.now();
+                        final cityChanged = selectedCity != _prayerCity;
+                        await _prayerService.setSelectedCity(selectedCity);
+                        await _prayerService.setAlarmEnabled(alarmOn);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (!mounted) return;
+                        setState(() {
+                          _prayerCity = selectedCity;
+                          _prayerAlarmEnabled = alarmOn;
+                          _loadingPrayer = true;
+                        });
+                        try {
+                          await _prayerService.downloadMonthSchedule(
+                            cityName: selectedCity,
+                            year: now.year,
+                            month: now.month,
                           );
+                          await _syncPrayerSchedule(forceDownload: false);
+                          if (mounted && cityChanged) {
+                            ScaffoldMessenger.of(this.context).showSnackBar(
+                              SnackBar(content: Text('Jadwal 1 bulan $selectedCity disinkronkan offline.')),
+                            );
+                          }
+                        } finally {
+                          if (mounted) setState(() => _loadingPrayer = false);
                         }
-                      } finally {
-                        if (mounted) setState(() => _loadingPrayer = false);
-                      }
-                    },
-                    child: const Text('Simpan'),
+                      },
+                      child: const Text('Simpan'),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
+    searchCtrl.dispose();
   }
 
   Future<void> _loadContactLookup() async {
@@ -608,7 +680,8 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
   Widget _buildPrayerCard(bool isDark) {
     final cardBg = isDark ? const Color(0xFF141C26) : Colors.white;
     final borderCol = isDark ? Colors.white24 : Colors.black12;
-    final order = const ['Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya'];
+    final order = const ['Imsak', 'Subuh', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya'];
+    final dateLabel = _formatIndoDate(DateTime.now());
 
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
@@ -626,10 +699,22 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
               const Icon(Icons.mosque_rounded, color: Color(0xFF00A2E8), size: 20),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  'Jadwal Sholat • $_prayerCity${_prayerAlarmEnabled ? ' • Alarm ON' : ''}',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-                  overflow: TextOverflow.ellipsis,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Jadwal Sholat • $_prayerCity${_prayerAlarmEnabled ? ' • Alarm ON' : ''}',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      dateLabel,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: isDark ? Colors.white60 : Colors.black54,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               if (_loadingPrayer)
@@ -651,12 +736,12 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
               return Expanded(
                 child: Column(
                   children: [
-                    Text(name, style: const TextStyle(fontSize: 11, color: Colors.white60)),
+                    Text(name, style: const TextStyle(fontSize: 10.5, color: Colors.white60)),
                     const SizedBox(height: 2),
                     Text(
                       time,
                       style: const TextStyle(
-                        fontSize: 12,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         color: Color(0xFF00A2E8),
                       ),

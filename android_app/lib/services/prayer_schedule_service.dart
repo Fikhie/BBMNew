@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
@@ -13,17 +12,176 @@ class PrayerScheduleService {
   static const String _prefsKeyMonthCache = 'tau_prayer_month_cache_v1';
   static const String _prefsKeyAlarmEnabled = 'tau_prayer_alarm_enabled_v1';
 
+  // Daftar luas kota/kabupaten Indonesia (ID referensi jadwalsholat.org)
   static const Map<String, int> defaultCities = {
-    'Lumajang': 176,
-    'Jakarta': 1,
-    'Surabaya': 266,
-    'Bandung': 14,
-    'Yogyakarta': 307,
-    'Semarang': 252,
-    'Malang': 185,
-    'Medan': 192,
-    'Makassar': 183,
-    'Denpasar': 74,
+    'Ambon': 1,
+    'Balikpapan': 2,
+    'Banda Aceh': 3,
+    'Bandar Lampung': 4,
+    'Bandung': 5,
+    'Bangil': 6,
+    'Bangkalan': 7,
+    'Banjar': 8,
+    'Banjarbaru': 9,
+    'Banjarmasin': 10,
+    'Banjarnegara': 11,
+    'Bantaeng': 12,
+    'Bantul': 13,
+    'Banyuwangi': 14,
+    'Batam': 15,
+    'Batang': 16,
+    'Batu': 17,
+    'Bau-Bau': 18,
+    'Bekasi': 19,
+    'Bengkalis': 20,
+    'Bengkulu': 21,
+    'Berau': 22,
+    'Biak': 23,
+    'Bima': 24,
+    'Binjai': 25,
+    'Bitung': 26,
+    'Blitar': 27,
+    'Blora': 28,
+    'Bogor': 29,
+    'Bojonegoro': 30,
+    'Bondowoso': 31,
+    'Bone': 32,
+    'Bontang': 33,
+    'Boyolali': 34,
+    'Brebes': 35,
+    'Bukittinggi': 36,
+    'Ciamis': 37,
+    'Cianjur': 38,
+    'Cilacap': 39,
+    'Cilegon': 40,
+    'Cimahi': 41,
+    'Cirebon': 42,
+    'Demak': 43,
+    'Denpasar': 44,
+    'Depok': 45,
+    'Dompu': 46,
+    'Dumai': 47,
+    'Ende': 48,
+    'Garut': 49,
+    'Gorontalo': 50,
+    'Gresik': 51,
+    'Gunungkidul': 52,
+    'Gunungsitoli': 53,
+    'Indramayu': 54,
+    'Jakarta': 55,
+    'Jambi': 56,
+    'Jayapura': 57,
+    'Jember': 58,
+    'Jepara': 59,
+    'Jombang': 60,
+    'Kab. Bandung': 61,
+    'Kab. Bekasi': 62,
+    'Kab. Blitar': 63,
+    'Kab. Bogor': 64,
+    'Kab. Kediri': 65,
+    'Kab. Madiun': 66,
+    'Kab. Magelang': 67,
+    'Kab. Malang': 68,
+    'Kab. Mojokerto': 69,
+    'Kab. Pasuruan': 70,
+    'Kab. Pekalongan': 71,
+    'Kab. Probolinggo': 72,
+    'Kab. Semarang': 73,
+    'Kab. Sukabumi': 74,
+    'Kab. Tangerang': 75,
+    'Kab. Tasikmalaya': 76,
+    'Kab. Tegal': 77,
+    'Kendari': 78,
+    'Kepanjen': 79,
+    'Ketapang': 80,
+    'Klaten': 81,
+    'Kotamobagu': 82,
+    'Kudus': 83,
+    'Kulon Progo': 84,
+    'Kupang': 85,
+    'Kutai Kartanegara': 86,
+    'Lamongan': 87,
+    'Langsa': 88,
+    'Lhokseumawe': 89,
+    'Lubuklinggau': 90,
+    'Lumajang': 91,
+    'Madiun': 92,
+    'Magelang': 93,
+    'Makassar': 94,
+    'Malang': 95,
+    'Manado': 96,
+    'Mataram': 97,
+    'Medan': 98,
+    'Metro': 99,
+    'Meulaboh': 100,
+    'Mojokerto': 101,
+    'Nganjuk': 102,
+    'Ngawi': 103,
+    'Padang': 104,
+    'Padang Panjang': 105,
+    'Padangsidimpuan': 106,
+    'Pagar Alam': 107,
+    'Palangkaraya': 108,
+    'Palembang': 109,
+    'Palopo': 110,
+    'Palu': 111,
+    'Pamekasan': 112,
+    'Pandeglang': 113,
+    'Pangkalpinang': 114,
+    'Parepare': 115,
+    'Pariaman': 116,
+    'Pasuruan': 117,
+    'Pati': 118,
+    'Payakumbuh': 119,
+    'Pekalongan': 120,
+    'Pekanbaru': 121,
+    'Pemalang': 122,
+    'Pematangsiantar': 123,
+    'Ponorogo': 124,
+    'Pontianak': 125,
+    'Poso': 126,
+    'Prabumulih': 127,
+    'Probolinggo': 128,
+    'Purwokerto': 129,
+    'Purworejo': 130,
+    'Sabang': 131,
+    'Salatiga': 132,
+    'Samarinda': 133,
+    'Sampang': 134,
+    'Sawahlunto': 135,
+    'Semarang': 136,
+    'Serang': 137,
+    'Sibolga': 138,
+    'Sidoarjo': 139,
+    'Singkawang': 140,
+    'Situbondo': 141,
+    'Sleman': 142,
+    'Solo / Surakarta': 143,
+    'Solok': 144,
+    'Sorong': 145,
+    'Sragen': 146,
+    'Subang': 147,
+    'Sukabumi': 148,
+    'Sumedang': 149,
+    'Sumenep': 150,
+    'Sungai Penuh': 151,
+    'Surabaya': 152,
+    'Tabanan': 153,
+    'Tangerang': 154,
+    'Tangerang Selatan': 155,
+    'Tanjungbalai': 156,
+    'Tanjungpinang': 157,
+    'Tarakan': 158,
+    'Tasikmalaya': 159,
+    'Tebing Tinggi': 160,
+    'Tegal': 161,
+    'Temanggung': 162,
+    'Ternate': 163,
+    'Tidore Kepulauan': 164,
+    'Trenggalek': 165,
+    'Tuban': 166,
+    'Tulungagung': 167,
+    'Yogyakarta': 168,
   };
 
   final FlutterLocalNotificationsPlugin _notifications = FlutterLocalNotificationsPlugin();
@@ -38,7 +196,7 @@ class PrayerScheduleService {
       const channel = AndroidNotificationChannel(
         'tau_prayer_alarm_channel',
         'Jadwal Sholat tau',
-        description: 'Pengingat waktu sholat otomatis',
+        description: 'Pengingat waktu imsak & sholat otomatis',
         importance: Importance.max,
         playSound: true,
       );
@@ -63,7 +221,8 @@ class PrayerScheduleService {
         });
       } catch (_) {}
     }
-    return result;
+    final sortedKeys = result.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return {for (final k in sortedKeys) k: result[k]!};
   }
 
   Future<String> getSelectedCity() async {
@@ -110,15 +269,30 @@ class PrayerScheduleService {
       final out = <String, Map<String, String>>{};
       entry.forEach((dayKey, timesVal) {
         if (timesVal is Map) {
-          out[dayKey.toString()] = timesVal.map(
-            (k, v) => MapEntry(k.toString(), v.toString()),
-          );
+          final m = timesVal.map((k, v) => MapEntry(k.toString(), v.toString()));
+          if (!m.containsKey('Imsak') && m.containsKey('Subuh')) {
+            m['Imsak'] = _subtractMinutes(m['Subuh']!, 10);
+          }
+          out[dayKey.toString()] = m;
         }
       });
       return out;
     } catch (_) {
       return null;
     }
+  }
+
+  String _subtractMinutes(String hhmm, int minutes) {
+    final parts = hhmm.split(':');
+    if (parts.length != 2) return hhmm;
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h == null || m == null) return hhmm;
+    var total = h * 60 + m - minutes;
+    if (total < 0) total += 24 * 60;
+    final nh = (total ~/ 60).toString().padLeft(2, '0');
+    final nm = (total % 60).toString().padLeft(2, '0');
+    return '$nh:$nm';
   }
 
   Future<void> saveCachedMonth(
@@ -170,7 +344,7 @@ class PrayerScheduleService {
     required int month,
   }) async {
     final cities = await getCities();
-    final cityId = cities[cityName] ?? defaultCities[cityName] ?? 176;
+    final cityId = cities[cityName] ?? defaultCities[cityName] ?? 91;
     final url = Uri.parse(
       'https://www.jadwalsholat.org/adzan/ajax.php?id=$cityId&thn=$year&bln=${month.toString().padLeft(2, '0')}',
     );
@@ -190,7 +364,6 @@ class PrayerScheduleService {
       }
     } catch (_) {}
 
-    // Fallback ke halaman utama jadwalsholat.org jika ajax berubah
     try {
       final pageResp = await http.get(
         Uri.parse('https://www.jadwalsholat.org/jadwal-sholat/'),
@@ -240,8 +413,11 @@ class PrayerScheduleService {
       if (times.length >= 5) {
         final key = dayNum.toString().padLeft(2, '0');
         final hasImsak = times.length >= 7;
+        final subuh = hasImsak ? times[1] : times[0];
+        final imsak = hasImsak ? times[0] : _subtractMinutes(subuh, 10);
         result[key] = {
-          'Subuh': hasImsak ? times[1] : times[0],
+          'Imsak': imsak,
+          'Subuh': subuh,
           'Dzuhur': hasImsak ? times[3] : times[2],
           'Ashar': hasImsak ? times[4] : times[3],
           'Maghrib': hasImsak ? times[5] : times[4],
@@ -253,6 +429,7 @@ class PrayerScheduleService {
   }
 
   Map<String, String> _fallbackSchedule() => const {
+        'Imsak': '04:05',
         'Subuh': '04:15',
         'Dzuhur': '11:45',
         'Ashar': '15:05',
@@ -287,7 +464,7 @@ class PrayerScheduleService {
       final minute = int.tryParse(parts[1]);
       if (hour == null || minute == null) continue;
 
-      var target = DateTime(now.year, now.month, now.day, hour, minute);
+      final target = DateTime(now.year, now.month, now.day, hour, minute);
       if (target.isBefore(now)) continue;
 
       final delay = target.difference(now);
@@ -296,7 +473,7 @@ class PrayerScheduleService {
       const androidDetails = AndroidNotificationDetails(
         'tau_prayer_alarm_channel',
         'Jadwal Sholat tau',
-        channelDescription: 'Pengingat waktu sholat otomatis',
+        channelDescription: 'Pengingat waktu imsak & sholat otomatis',
         importance: Importance.max,
         priority: Priority.high,
         playSound: true,
@@ -307,7 +484,7 @@ class PrayerScheduleService {
           if (!stillEnabled) return;
           await _notifications.show(
             idx,
-            'Waktu Sholat ${entry.key}',
+            entry.key == 'Imsak' ? 'Waktu Imsak' : 'Waktu Sholat ${entry.key}',
             'Sudah masuk waktu ${entry.key} (${entry.value}) • $city',
             const NotificationDetails(android: androidDetails),
           );
