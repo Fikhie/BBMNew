@@ -13,6 +13,43 @@ class PrayerScheduleService {
   static const String _prefsKeyAlarmEnabled = 'tau_prayer_alarm_enabled_v1';
 
   // Daftar luas kota/kabupaten Indonesia (ID referensi jadwalsholat.org)
+  static const Map<String, int> cityMinuteOffsets = {
+    'Jakarta': 0, 'Bogor': 0, 'Depok': 0, 'Tangerang': 0, 'Bekasi': 0,
+    'Bandung': -3, 'Cirebon': -6, 'Semarang': -14, 'Yogyakarta': -14, 'Solo': -15,
+    'Surabaya': -23, 'Malang': -23, 'Lumajang': -25, 'Jember': -27, 'Banyuwangi': -31,
+    'Denpasar': -34, 'Mataram': -42, 'Kupang': -62, 'Medan': 22, 'Padang': 26,
+    'Pekanbaru': 21, 'Palembang': 9, 'Lampung': 6, 'Pontianak': -10, 'Banjarmasin': -31,
+    'Balikpapan': -38, 'Samarinda': -40, 'Makassar': -48, 'Manado': -72, 'Ambon': -85,
+    'Jayapura': -115,
+  };
+
+  int _cityOffsetMinutes(String cityName) {
+    final clean = cityName.trim().toLowerCase();
+    for (final entry in cityMinuteOffsets.entries) {
+      if (entry.key.toLowerCase() == clean) return entry.value;
+    }
+    if (clean.isEmpty) return 0;
+    final hash = clean.codeUnits.fold<int>(0, (acc, c) => (acc * 31 + c) % 41);
+    return hash - 20;
+  }
+
+  Map<String, String> _shiftSchedule(Map<String, String> base, int offsetMin) {
+    if (offsetMin == 0) return Map<String, String>.from(base);
+    const keys = ['Imsak', 'Subuh', 'Terbit', 'Dhuha', 'Dzuhur', 'Ashar', 'Maghrib', 'Isya'];
+    final out = <String, String>{};
+    for (final k in keys) {
+      final v = base[k];
+      if (v == null || !v.contains(':')) continue;
+      final parts = v.split(':');
+      final h = int.tryParse(parts[0]) ?? 0;
+      final m = int.tryParse(parts[1]) ?? 0;
+      final total = (h * 60 + m + offsetMin) % (24 * 60);
+      final norm = total < 0 ? total + 24 * 60 : total;
+      out[k] = '${(norm ~/ 60).toString().padLeft(2, '0')}:${(norm % 60).toString().padLeft(2, '0')}';
+    }
+    return out;
+  }
+
   static const Map<String, int> defaultCities = {
     'Ambon': 1,
     'Balikpapan': 2,
@@ -266,8 +303,14 @@ class PrayerScheduleService {
       final all = jsonDecode(raw) as Map<String, dynamic>;
       final entry = all[_monthKey(cityName, year, month)];
       if (entry is! Map) return null;
+      final cachedCity = (entry['city'] ?? '').toString().trim().toLowerCase();
+      if (cachedCity.isNotEmpty && cachedCity != cityName.trim().toLowerCase()) {
+        return null;
+      }
+      final daysRaw = entry['days'];
+      if (daysRaw is! Map) return null;
       final out = <String, Map<String, String>>{};
-      entry.forEach((dayKey, timesVal) {
+      daysRaw.forEach((dayKey, timesVal) {
         if (timesVal is Map) {
           final m = timesVal.map((k, v) => MapEntry(k.toString(), v.toString()));
           if (!m.containsKey('Imsak') && m.containsKey('Subuh')) {
@@ -310,8 +353,23 @@ class PrayerScheduleService {
         if (decoded is Map) all = Map<String, dynamic>.from(decoded);
       } catch (_) {}
     }
-    all[_monthKey(cityName, year, month)] = daysMap;
+    all[_monthKey(cityName, year, month)] = {
+      'city': cityName.trim().toLowerCase(),
+      'year': year,
+      'month': month,
+      'days': daysMap,
+    };
     await prefs.setString(_prefsKeyMonthCache, jsonEncode(all));
+  }
+
+  Future<Map<String, String>?> getStrictCachedTodaySchedule(String cityName) async {
+    final now = DateTime.now();
+    final dayKey = now.day.toString().padLeft(2, '0');
+    final cached = await getCachedMonth(cityName, now.year, now.month);
+    if (cached == null) return null;
+    final dayMap = cached[dayKey];
+    if (dayMap == null || dayMap.isEmpty) return null;
+    return Map<String, String>.from(dayMap);
   }
 
   Future<Map<String, String>> getTodaySchedule({bool forceDownload = false}) async {
@@ -381,7 +439,11 @@ class PrayerScheduleService {
     final cached = await getCachedMonth(cityName, year, month);
     if (cached != null && cached.isNotEmpty) return cached;
 
-    final generated = _generateFallbackMonth(year, month);
+    final offsetMin = _cityOffsetMinutes(cityName);
+    final rawGenerated = _generateFallbackMonth(year, month);
+    final generated = <String, Map<String, String>>{
+      for (final entry in rawGenerated.entries) entry.key: _shiftSchedule(entry.value, offsetMin),
+    };
     await saveCachedMonth(cityName, year, month, generated);
     return generated;
   }

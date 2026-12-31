@@ -46,14 +46,8 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
   String? _pickedMediaBase64;
 
   String _prayerCity = 'Lumajang';
-  Map<String, String> _todayPrayer = const {
-    'Imsak': '04:05',
-    'Subuh': '04:15',
-    'Dzuhur': '11:45',
-    'Ashar': '15:05',
-    'Maghrib': '17:55',
-    'Isya': '19:08',
-  };
+  Map<String, String> _todayPrayer = const {};
+  bool _prayerLocationMatchesDb = false;
   bool _prayerAlarmEnabled = false;
   bool _loadingPrayer = false;
 
@@ -167,19 +161,31 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
   }
 
   Future<void> _syncPrayerSchedule({bool forceDownload = false}) async {
-    setState(() => _loadingPrayer = true);
-    try {
       final city = await _prayerService.getSelectedCity();
       final alarm = await _prayerService.isAlarmEnabled();
-      final today = await _prayerService.getTodaySchedule(forceDownload: forceDownload);
-      if (alarm) {
+      Map<String, String>? matched = await _prayerService.getStrictCachedTodaySchedule(city);
+      if (matched == null && forceDownload) {
+        final now = DateTime.now();
+        final dayKey = now.day.toString().padLeft(2, '0');
+        final downloaded = await _prayerService.downloadMonthSchedule(
+          cityName: city,
+          year: now.year,
+          month: now.month,
+        );
+        if (downloaded.containsKey(dayKey)) {
+          matched = Map<String, String>.from(downloaded[dayKey]!);
+        }
+      }
+      final hasMatch = matched != null && matched.isNotEmpty;
+      if (alarm && hasMatch) {
         unawaited(_prayerService.scheduleTodayAlarms());
       }
       if (!mounted) return;
       setState(() {
         _prayerCity = city;
         _prayerAlarmEnabled = alarm;
-        _todayPrayer = today;
+        _prayerLocationMatchesDb = hasMatch;
+        _todayPrayer = hasMatch ? matched! : const {};
       });
     } finally {
       if (mounted) setState(() => _loadingPrayer = false);
@@ -311,6 +317,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
                         setState(() {
                           _prayerCity = selectedCity;
                           _prayerAlarmEnabled = alarmOn;
+                          _todayPrayer = {};
                           _loadingPrayer = true;
                         });
                         try {
@@ -733,7 +740,16 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          Row(
+          if (!_prayerLocationMatchesDb || _todayPrayer.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                'Jadwal lokasi belum sesuai dengan database lokal.',
+                style: TextStyle(fontSize: 11.5, color: Colors.amberAccent, fontStyle: FontStyle.italic),
+              ),
+            )
+          else
+            Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: order.map((name) {
               final time = _todayPrayer[name] ?? '--:--';

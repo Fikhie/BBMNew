@@ -17,6 +17,7 @@ import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
 import '../services/sound_service.dart';
 import '../widgets/tau_bubble_avatar.dart';
+import 'tau_call_screen.dart';
 
 class GroupChatScreen extends StatefulWidget {
   final String groupId;
@@ -915,7 +916,39 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                 ),
               ]
             : [
-                IconButton(icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded), tooltip: _isSearching ? 'Tutup Pencarian' : 'Cari Pesan', onPressed: () { setState(() { _isSearching = !_isSearching; if (!_isSearching) { _searchQuery = ''; _searchCtrl.clear(); } }); }),
+                IconButton(
+                    icon: const Icon(Icons.call_rounded, color: Colors.tealAccent),
+                    tooltip: 'Telepon Grup',
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => TauCallScreen(
+                          myUid: _chatService.currentUid,
+                          myName: widget.myName,
+                          targetTitle: _groupName,
+                          groupId: widget.groupId,
+                          isVideo: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.videocam_rounded, color: Colors.lightBlueAccent),
+                    tooltip: 'VC Grup',
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => TauCallScreen(
+                          myUid: _chatService.currentUid,
+                          myName: widget.myName,
+                          targetTitle: _groupName,
+                          groupId: widget.groupId,
+                          isVideo: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded), tooltip: _isSearching ? 'Tutup Pencarian' : 'Cari Pesan', onPressed: () { setState(() { _isSearching = !_isSearching; if (!_isSearching) { _searchQuery = ''; _searchCtrl.clear(); } }); }),
                 IconButton(icon: const Icon(Icons.vibration_rounded, color: Color(0xFFF27624)), tooltip: 'PING!!! Grup', onPressed: _sendPing),
               ],
       ),

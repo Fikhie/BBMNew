@@ -9,3 +9,8 @@ Paket ini berisi seluruh file patch terbaru (termasuk `apply_all.sh`, `tau_statu
    ./install_patch.sh android_app
    ```
 3. Lanjutkan build APK sesuai workflow / skrip release Anda.
+
+
+Realtime WebRTC Call Notes:
+- Tambahkan `flutter_webrtc: ^0.11.6` (atau kompatibel Flutter SDK Anda) di pubspec.yaml.
+- Pastikan izin `RECORD_AUDIO`, `CAMERA`, `INTERNET`, dan `MODIFY_AUDIO_SETTINGS` ada di AndroidManifest.xml.
