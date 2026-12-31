@@ -554,8 +554,7 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         ContactRequestConfirmHelper.buildIncomingRequestsBanner(
           context: context,
-          chatService: _chatService,
-        ),
+          ),
         Expanded(
           child: ChatListTab(
             chatService: _chatService,
@@ -775,7 +774,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onChanged: (v) => setState(() => _contactSearchQuery = v.trim().toLowerCase()),
           ),
         ),
-        ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, chatService: _chatService),
+        ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
