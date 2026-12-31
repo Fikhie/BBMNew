@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../screens/chat_screen.dart';
-import '../screens/contact_requests_screen.dart';
 import 'tau_bubble_avatar.dart';
 
 class ChatListTab extends StatefulWidget {
@@ -149,10 +148,7 @@ class _ChatListTabState extends State<ChatListTab> {
                 subtitle: const Text('Ketuk untuk terima, tolak, atau lewati.', style: TextStyle(fontSize: 11)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => ContactRequestsScreen()),
-                  );
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kelola permintaan kontak di banner tab Kontak / Chat.')));
                 },
               ),
             );

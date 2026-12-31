@@ -552,13 +552,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildChatTab() {
     return Column(
       children: [
-        ContactRequestConfirmHelper.buildIncomingRequestsBanner(
-          context: context,
-          ),
+        ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, chatService: _chatService),
         Expanded(
           child: ChatListTab(
-            chatService: _chatService,
-            onOpenChat: _openChatFromMasterContact,
           ),
         ),
       ],
@@ -774,7 +770,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onChanged: (v) => setState(() => _contactSearchQuery = v.trim().toLowerCase()),
           ),
         ),
-        ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, ),
+        ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, chatService: _chatService),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
