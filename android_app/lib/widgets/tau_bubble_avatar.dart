@@ -10,7 +10,7 @@ class TauBubbleAvatar extends StatelessWidget {
   final Color? bubbleColor;
   final Widget? fallbackIcon;
   final bool useQuoteDiamond;
-  final bool showQuotes;
+  final bool? showQuotes;
   final double cropScale;
   final double cropOffsetX;
   final double cropOffsetY;
