@@ -75,7 +75,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   Map<String, dynamic> _groupMembers = {};
   Map<String, dynamic> _groupAdmins = {};
   String _groupOwnerUid = '';
-  StreamSubscription<Map<String, dynamic>?>? _groupMetaSub;
+  StreamSubscription?>? _groupMetaSub;
 
   @override
   void initState() {
@@ -127,7 +127,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     });
   }
 
-  void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
+  void _handleIncomingSound(List> msgs, String myUid) {
     final currentIds = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
     if (!_initializedStream) {
       _notifiedMsgIds.addAll(currentIds);
@@ -236,7 +236,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Gagal mengirim file: $e')));
     }
   }
-
 
   bool get _isGroupSelectionMode => _selectedGroupMsgIds.isNotEmpty;
 
@@ -485,7 +484,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               const Padding(padding: EdgeInsets.all(16), child: Text('Tambah Anggota dari Kontak', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
               const Divider(height: 1),
               Expanded(
-                child: StreamBuilder<List<Map<String, dynamic>>>(
+                child: StreamBuilder<List>>(
                   stream: _localStore.streamContactsMaster(),
                   builder: (context, snapshot) {
                     final contacts = snapshot.data ?? [];
@@ -541,7 +540,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       builder: (ctx) => SafeArea(
         child: SizedBox(
           height: MediaQuery.of(context).size.height * 0.68,
-          child: StreamBuilder<Map<String, dynamic>?>(
+          child: StreamBuilder?>(
             stream: _chatService.streamGroupById(widget.groupId),
             builder: (context, snapshot) {
               final gData = snapshot.data;
@@ -563,7 +562,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                               final isOwner = mUid == ownerUid;
                               final isAdmin = isOwner || adminsMap[mUid] == true;
                               final isMe = mUid == myUid;
-                              return FutureBuilder<Map<String, dynamic>?>(
+                              return FutureBuilder?>(
                                 future: _chatService.getUserByUid(mUid),
                                 builder: (context, uSnap) {
                                   final uData = uSnap.data;
@@ -612,7 +611,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       ),
     );
   }
-
 
   void _showMemberProfileWithoutUid(String name, String pin, String statusText) {
     final isDark = appThemeService.isDarkMode;
@@ -711,7 +709,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               ),
               const Divider(height: 1),
               Expanded(
-                child: StreamBuilder<Map<String, dynamic>?>(
+                child: StreamBuilder?>(
                   stream: _chatService.streamGroupById(widget.groupId),
                   builder: (context, snapshot) {
                     final gData = snapshot.data;
@@ -729,7 +727,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         final isOwner = mUid == ownerUid;
                         final isAdmin = isOwner || adminsMap[mUid] == true;
                         final isMe = mUid == myUid;
-                        return FutureBuilder<Map<String, dynamic>?>(
+                        return FutureBuilder?>(
                           future: _chatService.getUserByUid(mUid),
                           builder: (context, uSnap) {
                             final uData = uSnap.data;
@@ -917,38 +915,38 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               ]
             : [
                 IconButton(
-                    icon: const Icon(Icons.call_rounded, color: Colors.tealAccent),
-                    tooltip: 'Telepon Grup',
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TauCallScreen(
-                          myUid: _chatService.currentUid,
-                          myName: widget.myName,
-                          targetTitle: _groupName,
-                          groupId: widget.groupId,
-                          isVideo: false,
-                        ),
+                  icon: const Icon(Icons.call_rounded, color: Colors.tealAccent),
+                  tooltip: 'Telepon Grup',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => TauCallScreen(
+                        myUid: _chatService.currentUid,
+                        myName: widget.myName ?? 'Saya',
+                        targetTitle: _groupName,
+                        groupId: widget.groupId,
+                        isVideo: false,
                       ),
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.videocam_rounded, color: Colors.lightBlueAccent),
-                    tooltip: 'VC Grup',
-                    onPressed: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => TauCallScreen(
-                          myUid: _chatService.currentUid,
-                          myName: widget.myName,
-                          targetTitle: _groupName,
-                          groupId: widget.groupId,
-                          isVideo: true,
-                        ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.videocam_rounded, color: Colors.lightBlueAccent),
+                  tooltip: 'VC Grup',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => TauCallScreen(
+                        myUid: _chatService.currentUid,
+                        myName: widget.myName ?? 'Saya',
+                        targetTitle: _groupName,
+                        groupId: widget.groupId,
+                        isVideo: true,
                       ),
                     ),
                   ),
-                  IconButton(icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded), tooltip: _isSearching ? 'Tutup Pencarian' : 'Cari Pesan', onPressed: () { setState(() { _isSearching = !_isSearching; if (!_isSearching) { _searchQuery = ''; _searchCtrl.clear(); } }); }),
+                ),
+                IconButton(icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded), tooltip: _isSearching ? 'Tutup Pencarian' : 'Cari Pesan', onPressed: () { setState(() { _isSearching = !_isSearching; if (!_isSearching) { _searchQuery = ''; _searchCtrl.clear(); } }); }),
                 IconButton(icon: const Icon(Icons.vibration_rounded, color: Color(0xFFF27624)), tooltip: 'PING!!! Grup', onPressed: _sendPing),
               ],
       ),
@@ -975,7 +973,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: StreamBuilder<List<Map<String, dynamic>>>(
+                  child: StreamBuilder<List>>(
                     stream: _chatService.streamGroupMessages(widget.groupId),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
