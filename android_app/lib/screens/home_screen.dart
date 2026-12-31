@@ -13,6 +13,7 @@ import '../services/local_store_service.dart';
 import '../services/sound_service.dart';
 import '../services/tau_notification_service.dart';
 import '../widgets/chat_list_tab.dart';
+import '../widgets/tau_bubble_avatar.dart';
 import 'call_screen.dart';
 import 'chat_detail_screen.dart';
 import 'contact_request_confirm_helper.dart';
@@ -35,6 +36,9 @@ class _HomeScreenState extends State<HomeScreen> {
   final ImagePicker _picker = ImagePicker();
   final TextEditingController _groupSearchCtrl = TextEditingController();
   String _groupSearchQuery = '';
+  final TextEditingController _contactSearchCtrl = TextEditingController();
+  String _contactSearchQuery = '';
+  List<Map<String, dynamic>> _offlineContactsCache = const [];
 
   int _selectedIndex = 0;
   String _myName = 'Pengguna tau';
@@ -343,14 +347,7 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       } catch (_) {}
     }
-    return CircleAvatar(
-      radius: radius,
-      backgroundColor: const Color(0xFF0098DA),
-      child: Text(
-        name.isNotEmpty ? name[0].toUpperCase() : 'T',
-        style: TextStyle(fontSize: radius * 0.75, fontWeight: FontWeight.bold, color: Colors.white),
-      ),
-    );
+    return TauBubbleAvatar(name: name, photoBase64: photoBase64, size: radius * 2);
   }
 
   void _showAddContactDialog() {
@@ -647,12 +644,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   Widget groupAvatar;
                   if (gPhotoB64.isNotEmpty) {
                     try {
-                      groupAvatar = CircleAvatar(radius: 22, backgroundImage: MemoryImage(base64Decode(gPhotoB64)));
+                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: gPhotoB64, size: 46, bubbleColor: const Color(0xFFF27624));
                     } catch (_) {
-                      groupAvatar = const CircleAvatar(radius: 22, backgroundColor: Color(0xFFF27624), child: Icon(Icons.groups_2_rounded, color: Colors.white));
+                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 46, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
                     }
                   } else {
-                    groupAvatar = const CircleAvatar(radius: 22, backgroundColor: Color(0xFFF27624), child: Icon(Icons.groups_2_rounded, color: Colors.white));
+                    groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 46, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
                   }
 
                   return ListTile(
@@ -746,11 +743,39 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildContactsTab() {
+    final isDark = appThemeService.isDarkMode;
     return Column(
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+          child: TextField(
+            controller: _contactSearchCtrl,
+            decoration: InputDecoration(
+              hintText: 'Cari kontak atau PIN...',
+              prefixIcon: const Icon(Icons.search_rounded, size: 20),
+              suffixIcon: _contactSearchQuery.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(Icons.clear_rounded, size: 18),
+                      onPressed: () {
+                        _contactSearchCtrl.clear();
+                        setState(() => _contactSearchQuery = '');
+                      },
+                    )
+                  : null,
+              isDense: true,
+              filled: true,
+              fillColor: isDark ? const Color(0xFF161C24) : const Color(0xFFF1F5F9),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(22),
+                borderSide: BorderSide.none,
+              ),
+            ),
+            onChanged: (v) => setState(() => _contactSearchQuery = v.trim().toLowerCase()),
+          ),
+        ),
         ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, chatService: _chatService),
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
               Expanded(
@@ -775,7 +800,48 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
-        Expanded(child: TauContactListScreen(myName: _myName, myPin: _myPin)),
+        Expanded(
+          child: StreamBuilder<List<Map<String, dynamic>>>(
+            stream: LocalStoreService.instance.streamContactsMaster(),
+            builder: (context, snap) {
+              if (snap.hasData && snap.data!.isNotEmpty) {
+                _offlineContactsCache = snap.data!;
+                unawaited(LocalStoreService.instance.saveContacts(snap.data!));
+              }
+              final source = (snap.data != null && snap.data!.isNotEmpty)
+                  ? snap.data!
+                  : _offlineContactsCache;
+              final filtered = _contactSearchQuery.isEmpty
+                  ? source
+                  : source.where((c) {
+                      final n = (c['name'] ?? '').toString().toLowerCase();
+                      final p = (c['pin'] ?? '').toString().toLowerCase();
+                      return n.contains(_contactSearchQuery) || p.contains(_contactSearchQuery);
+                    }).toList();
+
+              if (filtered.isEmpty) {
+                return TauContactListScreen(myName: _myName, myPin: _myPin);
+              }
+
+              return ListView.builder(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                itemCount: filtered.length,
+                itemBuilder: (context, idx) {
+                  final c = filtered[idx];
+                  final name = (c['name'] ?? 'Kontak tau').toString().trim();
+                  final pin = (c['pin'] ?? '').toString().trim();
+                  final photo = (c['photoBase64'] ?? '').toString().trim();
+                  return ListTile(
+                    leading: TauBubbleAvatar(name: name, photoBase64: photo, size: 46),
+                    title: Text(name.isEmpty ? 'Kontak tau' : name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: Text(pin.isNotEmpty ? 'PIN: $pin' : 'Kontak tersimpan offline', style: const TextStyle(fontSize: 12)),
+                    onTap: () => _openChatFromMasterContact(c),
+                  );
+                },
+              );
+            },
+          ),
+        ),
       ],
     );
   }
@@ -834,6 +900,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _groupSearchCtrl.dispose();
+    _contactSearchCtrl.dispose();
     _callSub?.cancel();
     _reqNotifySub?.cancel();
     _notifTapSub?.cancel();

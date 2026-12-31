@@ -10,6 +10,7 @@ import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
 import '../services/prayer_schedule_service.dart';
+import '../widgets/tau_bubble_avatar.dart';
 import 'chat_screen.dart';
 
 class TauStatusScreen extends StatefulWidget {
@@ -806,16 +807,11 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          CircleAvatar(
-            radius: 28,
-            backgroundColor: const Color(0xFF10B981),
-            backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
-            child: photoBytes == null
-                ? Text(
-                    initial,
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 20),
-                  )
-                : null,
+          TauBubbleAvatar(
+            name: authorName,
+            photoBase64: photoRaw,
+            size: 56,
+            bubbleColor: const Color(0xFF10B981),
           ),
           const SizedBox(width: 12),
           Container(width: 1, height: 108, color: dividerCol),

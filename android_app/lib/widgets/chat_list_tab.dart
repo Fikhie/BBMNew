@@ -1,26 +1,24 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
+import 'chat_screen.dart';
+import 'contact_requests_screen.dart';
+import 'tau_bubble_avatar.dart';
 
 class ChatListTab extends StatefulWidget {
-  final FirebaseChatService chatService;
-  final void Function(Map<String, dynamic> contact) onOpenChat;
   final VoidCallback? onOpenContactsTab;
 
-  const ChatListTab({
-    super.key,
-    required this.chatService,
-    required this.onOpenChat,
-    this.onOpenContactsTab,
-  });
+  const ChatListTab({super.key, this.onOpenContactsTab});
 
   @override
   State<ChatListTab> createState() => _ChatListTabState();
 }
 
 class _ChatListTabState extends State<ChatListTab> {
+  final FirebaseChatService _chatService = FirebaseChatService();
   final TextEditingController _searchCtrl = TextEditingController();
   final Set<String> _selectedUids = {};
   String _searchQuery = '';
@@ -80,7 +78,7 @@ class _ChatListTabState extends State<ChatListTab> {
 
     setState(() => _isDeleting = true);
     try {
-      await widget.chatService.deleteMultipleChats(uids);
+      await _chatService.deleteMultipleChats(uids);
       if (!mounted) return;
       _clearSelection();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -93,16 +91,6 @@ class _ChatListTabState extends State<ChatListTab> {
       );
     } finally {
       if (mounted) setState(() => _isDeleting = false);
-    }
-  }
-
-  Uint8List? _tryDecodeBase64(String raw) {
-    if (raw.trim().isEmpty) return null;
-    try {
-      final cleaned = raw.contains(',') ? raw.split(',').last.trim() : raw.trim();
-      return base64Decode(cleaned);
-    } catch (_) {
-      return null;
     }
   }
 
@@ -136,8 +124,39 @@ class _ChatListTabState extends State<ChatListTab> {
                 borderSide: BorderSide.none,
               ),
             ),
-            onChanged: (val) => setState(() => _searchQuery = val.trim().toLowerCase()),
+            onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
           ),
+        ),
+        StreamBuilder<List>(
+          stream: _chatService.streamIncomingContactRequests(),
+          builder: (context, reqSnap) {
+            final pendingCount = (reqSnap.data ?? const []).length;
+            if (pendingCount <= 0) return const SizedBox.shrink();
+            return Container(
+              margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF27624).withOpacity(0.14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFF27624).withOpacity(0.45)),
+              ),
+              child: ListTile(
+                dense: true,
+                leading: const Icon(Icons.person_add_alt_1_rounded, color: Color(0xFFF27624)),
+                title: Text(
+                  '$pendingCount permintaan kontak menunggu',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+                subtitle: const Text('Ketuk untuk terima, tolak, atau lewati.', style: TextStyle(fontSize: 11)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const ContactRequestsScreen()),
+                  );
+                },
+              ),
+            );
+          },
         ),
         if (_isSelectionMode)
           Container(
@@ -172,8 +191,8 @@ class _ChatListTabState extends State<ChatListTab> {
             ),
           ),
         Expanded(
-          child: StreamBuilder<List<Map<String, dynamic>>>(
-            stream: widget.chatService.streamChatList(),
+          child: StreamBuilder<List>(
+            stream: _chatService.streamChatList(),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
                 return const Center(child: CircularProgressIndicator());
@@ -190,12 +209,13 @@ class _ChatListTabState extends State<ChatListTab> {
                 );
               }
 
-              final allChats = snapshot.data ?? const <Map<String, dynamic>>[];
+              final rawChats = snapshot.data ?? const [];
               final chats = _searchQuery.isEmpty
-                  ? allChats
-                  : allChats.where((c) {
-                      final name = (c['name'] ?? '').toString().toLowerCase();
-                      final pin = (c['pin'] ?? '').toString().toLowerCase();
+                  ? rawChats
+                  : rawChats.where((item) {
+                      if (item is! Map) return false;
+                      final name = (item['name'] ?? '').toString().toLowerCase();
+                      final pin = (item['pin'] ?? '').toString().toLowerCase();
                       return name.contains(_searchQuery) || pin.contains(_searchQuery);
                     }).toList();
 
@@ -213,27 +233,18 @@ class _ChatListTabState extends State<ChatListTab> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          _searchQuery.isEmpty ? 'Belum ada percakapan aktif.' : 'Tidak ada chat yang cocok.',
+                          _searchQuery.isEmpty
+                              ? 'Belum ada percakapan aktif.'
+                              : 'Tidak ada chat yang cocok.',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
-                        if (_searchQuery.isEmpty) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            'Tambahkan kontak lewat PIN atau mulai chat dari tab Kontak.',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? Colors.white60 : Colors.black54,
-                            ),
+                        if (widget.onOpenContactsTab != null && _searchQuery.isEmpty) ...[
+                          const SizedBox(height: 14),
+                          ElevatedButton.icon(
+                            onPressed: widget.onOpenContactsTab,
+                            icon: const Icon(Icons.contacts_rounded, size: 18),
+                            label: const Text('Buka Kontak'),
                           ),
-                          if (widget.onOpenContactsTab != null) ...[
-                            const SizedBox(height: 14),
-                            ElevatedButton.icon(
-                              onPressed: widget.onOpenContactsTab,
-                              icon: const Icon(Icons.contacts_rounded, size: 18),
-                              label: const Text('Buka Kontak'),
-                            ),
-                          ],
                         ],
                       ],
                     ),
@@ -245,14 +256,13 @@ class _ChatListTabState extends State<ChatListTab> {
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 itemCount: chats.length,
                 itemBuilder: (context, index) {
-                  final c = chats[index];
+                  final rawItem = chats[index];
+                  final c = rawItem is Map ? Map<String, dynamic>.from(rawItem) : <String, dynamic>{};
                   final uid = (c['uid'] ?? '').toString().trim();
                   final name = (c['name'] ?? 'Pengguna tau').toString().trim();
                   final pin = (c['pin'] ?? '').toString().trim();
                   final photoRaw = (c['photoBase64'] ?? '').toString().trim();
-                  final photoBytes = _tryDecodeBase64(photoRaw);
                   final isSelected = _selectedUids.contains(uid);
-                  final initial = name.isNotEmpty ? name[0].toUpperCase() : 'T';
 
                   return ListTile(
                     selected: isSelected,
@@ -263,24 +273,24 @@ class _ChatListTabState extends State<ChatListTab> {
                         _toggleSelect(uid);
                         return;
                       }
-                      widget.onOpenChat(c);
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ChatScreen(
+                            peerUid: uid,
+                            peerName: name.isEmpty ? 'Pengguna tau' : name,
+                            peerPin: pin,
+                            peerPhotoBase64: photoRaw,
+                          ),
+                        ),
+                      );
                     },
                     leading: Stack(
                       children: [
-                        CircleAvatar(
-                          radius: 24,
-                          backgroundColor: const Color(0xFF0098DA),
-                          backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null,
-                          child: photoBytes == null
-                              ? Text(
-                                  initial,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
-                                  ),
-                                )
-                              : null,
+                        TauBubbleAvatar(
+                          name: name.isEmpty ? 'Pengguna tau' : name,
+                          photoBase64: photoRaw,
+                          size: 46,
                         ),
                         if (_isSelectionMode)
                           Positioned(
@@ -301,7 +311,7 @@ class _ChatListTabState extends State<ChatListTab> {
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: StreamBuilder<Map<String, dynamic>?>(
-                      stream: widget.chatService.streamChatSummary(uid),
+                      stream: _chatService.streamChatSummary(uid),
                       builder: (context, sumSnap) {
                         final summary = sumSnap.data;
                         final lastMsg = (summary?['lastMessage'] ?? '').toString().trim();

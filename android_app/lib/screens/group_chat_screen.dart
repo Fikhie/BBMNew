@@ -14,6 +14,7 @@ import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
 import '../services/sound_service.dart';
+import '../widgets/tau_bubble_avatar.dart';
 
 class GroupChatScreen extends StatefulWidget {
   final String groupId;
@@ -477,7 +478,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              CircleAvatar(radius: 34, backgroundColor: const Color(0xFF0098DA), backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null, child: photoBytes == null ? const Icon(Icons.groups_rounded, color: Colors.white, size: 34) : null),
+              TauBubbleAvatar(name: _groupName, photoBase64: _groupPhotoBase64, size: 68, fallbackIcon: const Icon(Icons.groups_rounded, color: Colors.white, size: 30)),
               const SizedBox(height: 10),
               Text(_groupName, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold), textAlign: TextAlign.center),
               if (_groupDesc.isNotEmpty) ...[const SizedBox(height: 4), Text(_groupDesc, style: TextStyle(fontSize: 13, color: isDark ? Colors.white70 : Colors.black54), textAlign: TextAlign.center)],
@@ -568,7 +569,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
           onTap: _openGroupInfoSheet,
           child: Row(
             children: [
-              CircleAvatar(radius: 17, backgroundColor: const Color(0xFF0098DA), backgroundImage: photoBytes != null ? MemoryImage(photoBytes) : null, child: photoBytes == null ? const Icon(Icons.groups_rounded, color: Colors.white, size: 18) : null),
+              TauBubbleAvatar(name: _groupName, photoBase64: _groupPhotoBase64, size: 36, fallbackIcon: const Icon(Icons.groups_rounded, color: Colors.white, size: 18)),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(

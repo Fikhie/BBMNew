@@ -17,6 +17,7 @@ for f in \
   "lib/screens/chat_screen.dart" \
   "lib/screens/call_screen.dart" \
   "lib/widgets/chat_list_tab.dart" \
+  "lib/widgets/tau_bubble_avatar.dart" \
   "lib/widgets/chat_timeline_widget.dart" \
   "lib/widgets/media_preview_widget.dart" \
   "pubspec.yaml"
