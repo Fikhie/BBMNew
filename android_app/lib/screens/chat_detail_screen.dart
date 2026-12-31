@@ -1,6 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/tau_notification_service.dart';
 import '../widgets/chat_timeline_widget.dart';
@@ -24,18 +27,22 @@ class ChatDetailScreen extends StatefulWidget {
 
 class _ChatDetailScreenState extends State<ChatDetailScreen> {
   final TextEditingController _msgController = TextEditingController();
+  final TextEditingController _searchController = TextEditingController();
+  final ImagePicker _picker = ImagePicker();
   final Set<String> _selectedMsgIds = <String>{};
+  final Map<String, Map<String, dynamic>> _latestMsgMap = <String, Map<String, dynamic>>{};
   bool _selectionMode = false;
-  String _videoQuality = 'HD'; // 'HD' atau '480'
+  bool _isSearching = false;
+  String _searchQuery = '';
   final List<MediaPreviewItem> _previewItems = <MediaPreviewItem>[];
 
   String get _peerUid => (widget.contact['uid'] ?? '').toString().trim();
   String get _peerName => (widget.contact['name'] ?? 'Pengguna tau').toString();
-  String get _peerPin => (widget.contact['pin'] ?? '').toString();
 
   @override
   void dispose() {
     _msgController.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -52,6 +59,55 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (isPing) {
       await TauNotificationService.instance.triggerPingVibration();
     }
+  }
+
+  Future<String?> _compressMediaSilentlyToHdd(String sourcePath, {required bool isVideo}) async {
+    try {
+      final dir = await getTemporaryDirectory();
+      final ext = isVideo ? 'mp4' : 'jpg';
+      final targetPath = '${dir.path}/tau_silent_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final srcFile = File(sourcePath);
+      if (!await srcFile.exists()) return sourcePath;
+      await srcFile.copy(targetPath);
+      return targetPath;
+    } catch (_) {
+      return sourcePath;
+    }
+  }
+
+  Future<void> _pickAndSendPhotoSilent() async {
+    final picked = await _picker.pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024, imageQuality: 70);
+    if (picked == null) return;
+    final hddPath = await _compressMediaSilentlyToHdd(picked.path, isVideo: false);
+    if (!mounted || hddPath == null) return;
+    setState(() {
+      _previewItems.add(
+        MediaPreviewItem(
+          id: 'img_${DateTime.now().millisecondsSinceEpoch}',
+          type: 'image',
+          filePath: hddPath,
+          fileName: picked.name,
+        ),
+      );
+    });
+  }
+
+  Future<void> _pickAndSendVideoSilent() async {
+    final picked = await _picker.pickVideo(source: ImageSource.gallery, maxDuration: const Duration(seconds: 45));
+    if (picked == null) return;
+    final hddPath = await _compressMediaSilentlyToHdd(picked.path, isVideo: true);
+    if (!mounted || hddPath == null) return;
+    setState(() {
+      _previewItems.add(
+        MediaPreviewItem(
+          id: 'vid_${DateTime.now().millisecondsSinceEpoch}',
+          type: 'video',
+          filePath: hddPath,
+          fileName: picked.name,
+          compressionQuality: '480',
+        ),
+      );
+    });
   }
 
   Future<void> _sendLocationWithPermission() async {
@@ -114,48 +170,18 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
           children: [
             ListTile(
               leading: const Icon(Icons.photo, color: Colors.lightBlueAccent),
-              title: const Text('Foto (Tanpa batas ukuran)', style: TextStyle(color: Colors.white)),
-              onTap: () {
+              title: const Text('Foto', style: TextStyle(color: Colors.white)),
+              onTap: () async {
                 Navigator.pop(ctx);
-                setState(() {
-                  _previewItems.add(
-                    MediaPreviewItem(
-                      id: 'img_${DateTime.now().millisecondsSinceEpoch}',
-                      type: 'image',
-                      filePath: '',
-                      fileName: 'foto.jpg',
-                    ),
-                  );
-                });
+                await _pickAndSendPhotoSilent();
               },
             ),
             ListTile(
               leading: const Icon(Icons.videocam, color: Colors.purpleAccent),
-              title: Text('Video (Kompres $_videoQuality)', style: TextStyle(color: Colors.white)),
-              trailing: DropdownButton<String>(
-                value: _videoQuality,
-                dropdownColor: const Color(0xFF1E2A3A),
-                items: const [
-                  DropdownMenuItem(value: 'HD', child: Text('HD', style: TextStyle(color: Colors.white))),
-                  DropdownMenuItem(value: '480', child: Text('480p', style: TextStyle(color: Colors.white))),
-                ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _videoQuality = v);
-                },
-              ),
-              onTap: () {
+              title: const Text('Video', style: TextStyle(color: Colors.white)),
+              onTap: () async {
                 Navigator.pop(ctx);
-                setState(() {
-                  _previewItems.add(
-                    MediaPreviewItem(
-                      id: 'vid_${DateTime.now().millisecondsSinceEpoch}',
-                      type: 'video',
-                      filePath: '',
-                      fileName: 'video_${_videoQuality}.mp4',
-                      compressionQuality: _videoQuality,
-                    ),
-                  );
-                });
+                await _pickAndSendVideoSilent();
               },
             ),
             ListTile(
@@ -180,8 +206,95 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     );
   }
 
+  void _openProfileWithoutUid() {
+    if (widget.onOpenContactProfile != null) {
+      widget.onOpenContactProfile!(widget.contact);
+      return;
+    }
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: const Color(0xFF151E29),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_peerName, style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text('Status: ${(widget.contact['statusMessage'] ?? '-').toString()}', style: const TextStyle(color: Colors.white70)),
+            if ((widget.contact['pin'] ?? '').toString().isNotEmpty)
+              Text('PIN: ${(widget.contact['pin'] ?? '').toString()}', style: const TextStyle(color: Colors.white70)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  bool _canEditSingleSelected() {
+    if (_selectedMsgIds.length != 1) return false;
+    final id = _selectedMsgIds.first;
+    final m = _latestMsgMap[id];
+    if (m == null) return false;
+    final senderUid = (m['senderUid'] ?? '').toString();
+    if (senderUid != widget.chatService.currentUid) return false;
+    final ts = ChatTimelineEntry._parseTimestampMs(m['timestampMs'] ?? m['timestamp'] ?? m['createdAt']);
+    return DateTime.now().millisecondsSinceEpoch - ts < 60 * 1000;
+  }
+
+  Future<void> _editSelectedMessage() async {
+    if (!_canEditSingleSelected()) return;
+    final id = _selectedMsgIds.first;
+    final m = _latestMsgMap[id]!;
+    final ctrl = TextEditingController(text: (m['text'] ?? '').toString());
+    final nextText = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Edit Pesan'),
+        content: TextField(controller: ctrl, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Batal')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, ctrl.text.trim()), child: const Text('Simpan')),
+        ],
+      ),
+    );
+    if (nextText == null || nextText.isEmpty) return;
+    try {
+      await (widget.chatService as dynamic).editMessage(peerUid: _peerUid, messageId: id, text: nextText);
+    } catch (_) {}
+    setState(() {
+      _selectedMsgIds.clear();
+      _selectionMode = false;
+    });
+  }
+
+  Future<void> _deleteSelectedMessagesSmart() async {
+    final myUid = widget.chatService.currentUid;
+    final localOnlyIds = <String>{};
+    for (final id in _selectedMsgIds) {
+      final m = _latestMsgMap[id];
+      final isMe = m != null && (m['senderUid'] ?? '').toString() == myUid;
+      if (isMe) {
+        try {
+          await widget.chatService.deleteMessageForEveryone(peerUid: _peerUid, messageId: id);
+        } catch (_) {}
+      } else {
+        localOnlyIds.add(id);
+      }
+    }
+    if (localOnlyIds.isNotEmpty) {
+      await widget.chatService.deleteMessagesForMeOnly(_peerUid, localOnlyIds);
+    }
+    setState(() {
+      _selectedMsgIds.clear();
+      _selectionMode = false;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final canEdit = _canEditSingleSelected();
+
     return Scaffold(
       backgroundColor: const Color(0xFF0D131A),
       appBar: AppBar(
@@ -189,54 +302,73 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
         title: _selectionMode
             ? Text('${_selectedMsgIds.length} dipilih')
             : InkWell(
-                onTap: () => widget.onOpenContactProfile?.call(widget.contact),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(_peerName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                    if (_peerPin.isNotEmpty) Text('PIN: $_peerPin', style: const TextStyle(fontSize: 11, color: Colors.white60)),
-                  ],
-                ),
+                onTap: _openProfileWithoutUid,
+                child: Text(_peerName, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
         actions: [
-          if (!_selectionMode)
+          if (!_selectionMode) ...[
+            IconButton(
+              icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded),
+              tooltip: 'Cari Pesan',
+              onPressed: () => setState(() {
+                _isSearching = !_isSearching;
+                if (!_isSearching) {
+                  _searchQuery = '';
+                  _searchController.clear();
+                }
+              }),
+            ),
             IconButton(
               icon: const Icon(Icons.vibration),
               tooltip: 'Kirim PING',
               onPressed: () => _sendText(isPing: true),
-            )
-          else
+            ),
+          ] else
             PopupMenuButton<String>(
               icon: const Icon(Icons.more_vert),
               onSelected: (value) async {
-                if (value == 'copy') {
-                  Clipboard.setData(ClipboardData(text: _selectedMsgIds.join(', ')));
-                } else if (value == 'delete_me') {
-                  await widget.chatService.deleteMessagesForMeOnly(_peerUid, _selectedMsgIds);
-                } else if (value == 'delete_all') {
-                  for (final id in _selectedMsgIds) {
-                    try {
-                      await widget.chatService.deleteMessageForEveryone(peerUid: _peerUid, messageId: id);
-                    } catch (_) {}
-                  }
+                if (value == 'delete') {
+                  await _deleteSelectedMessagesSmart();
+                } else if (value == 'copy') {
+                  final texts = _selectedMsgIds
+                      .map((id) => (_latestMsgMap[id]?['text'] ?? '').toString())
+                      .where((t) => t.isNotEmpty)
+                      .join('\n');
+                  Clipboard.setData(ClipboardData(text: texts));
+                  setState(() {
+                    _selectedMsgIds.clear();
+                    _selectionMode = false;
+                  });
+                } else if (value == 'edit') {
+                  await _editSelectedMessage();
                 }
-                setState(() {
-                  _selectedMsgIds.clear();
-                  _selectionMode = false;
-                });
               },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'copy', child: Text('Copy')),
-                PopupMenuItem(value: 'forward', child: Text('Teruskan')),
-                PopupMenuItem(value: 'edit', child: Text('Edit Pesan')),
-                PopupMenuItem(value: 'delete_me', child: Text('Hapus Pesan (HP Ini)')),
-                PopupMenuItem(value: 'delete_all', child: Text('Hapus untuk Semua')),
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'delete', child: Text('Hapus pesan')),
+                const PopupMenuItem(value: 'copy', child: Text('Salin pesan')),
+                if (canEdit) const PopupMenuItem(value: 'edit', child: Text('Edit pesan')),
               ],
             ),
         ],
       ),
       body: Column(
         children: [
+          if (_isSearching)
+            Container(
+              color: const Color(0xFF151E29),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: TextField(
+                controller: _searchController,
+                autofocus: true,
+                style: const TextStyle(color: Colors.white),
+                decoration: const InputDecoration(
+                  hintText: 'Cari pesan...',
+                  hintStyle: TextStyle(color: Colors.white54),
+                  border: InputBorder.none,
+                ),
+                onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
+              ),
+            ),
           MediaPreviewBar(
             items: _previewItems,
             onSendAll: () async {
@@ -270,10 +402,19 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                     return StreamBuilder<List<Map<String, dynamic>>>(
                       stream: widget.chatService.streamCallLogs(_peerUid),
                       builder: (context, callSnap) {
+                        final rawMsgs = (msgSnap.data ?? const [])
+                            .where((m) => !hiddenIds.contains((m['id'] ?? '').toString()))
+                            .toList();
+                        _latestMsgMap
+                          ..clear()
+                          ..addEntries(rawMsgs.map((m) => MapEntry((m['id'] ?? '').toString(), m)));
+
+                        final filteredMsgs = _searchQuery.isEmpty
+                            ? rawMsgs
+                            : rawMsgs.where((m) => (m['text'] ?? '').toString().toLowerCase().contains(_searchQuery)).toList();
+
                         final entries = <ChatTimelineEntry>[
-                          ...(msgSnap.data ?? const [])
-                              .where((m) => !hiddenIds.contains((m['id'] ?? '').toString()))
-                              .map((m) => ChatTimelineEntry.fromMap(m, currentUid: widget.chatService.currentUid)),
+                          ...filteredMsgs.map((m) => ChatTimelineEntry.fromMap(m, currentUid: widget.chatService.currentUid)),
                           ...(callSnap.data ?? const [])
                               .map((c) => ChatTimelineEntry.fromMap(c, currentUid: widget.chatService.currentUid)),
                         ];

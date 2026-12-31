@@ -28,6 +28,7 @@ class ChatTimelineEntry {
   final String? mediaUrlOrBase64;
   final bool isEdited;
   final bool isDeletedForEveryone;
+  final bool isRead;
   final bool isPing;
   final CallHistoryStatus? callStatus;
   final Duration? callDuration;
@@ -43,6 +44,7 @@ class ChatTimelineEntry {
     this.mediaUrlOrBase64,
     this.isEdited = false,
     this.isDeletedForEveryone = false,
+    this.isRead = false,
     this.isPing = false,
     this.callStatus,
     this.callDuration,
@@ -99,6 +101,9 @@ class ChatTimelineEntry {
     if (kind == 'location') entryType = ChatTimelineEntryType.locationMessage;
     if (kind == 'contact') entryType = ChatTimelineEntryType.contactMessage;
 
+    final statusStr = (map['status'] ?? '').toString().toUpperCase();
+    final readFlag = map['isRead'] == true || map['read'] == true || statusStr == 'R' || statusStr == 'READ';
+
     return ChatTimelineEntry(
       id: (map['id'] ?? 'msg_$ts').toString(),
       type: entryType,
@@ -110,6 +115,7 @@ class ChatTimelineEntry {
       mediaUrlOrBase64: (map['mediaBase64'] ?? map['mediaUrl'] ?? '').toString(),
       isEdited: map['isEdited'] == true,
       isDeletedForEveryone: map['isDeletedForEveryone'] == true || kind == 'deleted',
+      isRead: readFlag,
       isPing: map['isPing'] == true || kind == 'ping',
     );
   }
@@ -167,11 +173,7 @@ class _ChatChronologicalTimelineState extends State<ChatChronologicalTimeline> {
       if (jump) {
         _scrollCtrl.jumpTo(maxExtent);
       } else {
-        _scrollCtrl.animateTo(
-          maxExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
+        _scrollCtrl.animateTo(maxExtent, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
       }
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -244,6 +246,7 @@ class _ChatChronologicalTimelineState extends State<ChatChronologicalTimeline> {
 
         final selected = widget.selectedIds.contains(item.id);
         final canSelect = !item.isDeletedForEveryone;
+        final statusLabel = item.isRead ? 'R' : 'D';
 
         return GestureDetector(
           onLongPress: canSelect && widget.onLongPressEntry != null ? () => widget.onLongPressEntry!(item) : null,
@@ -264,9 +267,9 @@ class _ChatChronologicalTimelineState extends State<ChatChronologicalTimeline> {
                 crossAxisAlignment: item.isMine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
                 children: [
                   Text(
-                    item.isDeletedForEveryone ? 'Pesan ini telah dihapus' : (item.text ?? ''),
+                    item.isDeletedForEveryone ? 'pesan ini di hapus' : (item.text ?? ''),
                     style: TextStyle(
-                      color: item.isDeletedForEveryone ? Colors.white54 : Colors.white,
+                      color: item.isDeletedForEveryone ? Colors.white60 : Colors.white,
                       fontStyle: item.isDeletedForEveryone ? FontStyle.italic : FontStyle.normal,
                       fontWeight: item.isPing ? FontWeight.bold : FontWeight.normal,
                     ),
@@ -278,9 +281,20 @@ class _ChatChronologicalTimelineState extends State<ChatChronologicalTimeline> {
                       if (item.isEdited && !item.isDeletedForEveryone)
                         const Padding(
                           padding: EdgeInsets.only(right: 6),
-                          child: Text('diedit', style: TextStyle(color: Colors.white54, fontSize: 10, fontStyle: FontStyle.italic)),
+                          child: Text('di edit', style: TextStyle(color: Colors.white60, fontSize: 10, fontStyle: FontStyle.italic)),
                         ),
                       Text(clock, style: const TextStyle(color: Colors.white54, fontSize: 10)),
+                      if (item.isMine && !item.isDeletedForEveryone) ...[
+                        const SizedBox(width: 5),
+                        Text(
+                          statusLabel,
+                          style: TextStyle(
+                            color: item.isRead ? Colors.tealAccent : Colors.white70,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ],

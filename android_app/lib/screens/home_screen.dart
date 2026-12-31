@@ -536,7 +536,7 @@ class _HomeScreenState extends State<HomeScreen> {
               builder: (ctx) => AlertDialog(
                 title: Text((c['name'] ?? 'Profil Kontak').toString()),
                 content: Text(
-                  'PIN: ${(c['pin'] ?? '-').toString()}\nStatus: ${(c['statusMessage'] ?? '-').toString()}',
+                  'Status: ${(c['statusMessage'] ?? '-').toString()}',
                 ),
                 actions: [
                   TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Tutup')),
@@ -555,6 +555,8 @@ class _HomeScreenState extends State<HomeScreen> {
         ContactRequestConfirmHelper.buildIncomingRequestsBanner(context: context, chatService: _chatService),
         Expanded(
           child: ChatListTab(
+            onOpenChat: _openChatFromMasterContact,
+            onOpenContactsTab: () => setState(() => _selectedIndex = 3),
           ),
         ),
       ],
@@ -641,12 +643,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   Widget groupAvatar;
                   if (gPhotoB64.isNotEmpty) {
                     try {
-                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: gPhotoB64, size: 46, bubbleColor: const Color(0xFFF27624));
+                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: gPhotoB64, size: 58, bubbleColor: const Color(0xFFF27624));
                     } catch (_) {
-                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 46, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
+                      groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 58, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
                     }
                   } else {
-                    groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 46, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
+                    groupAvatar = TauBubbleAvatar(name: gName, photoBase64: '', size: 58, bubbleColor: const Color(0xFFF27624), fallbackIcon: const Icon(Icons.groups_2_rounded, color: Colors.white));
                   }
 
                   return ListTile(
@@ -852,7 +854,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   final pin = (c['pin'] ?? '').toString().trim();
                   final photo = (c['photoBase64'] ?? '').toString().trim();
                   return ListTile(
-                    leading: TauBubbleAvatar(name: name, photoBase64: photo, size: 46),
+                    leading: TauBubbleAvatar(name: name, photoBase64: photo, size: 58),
                     title: Text(name.isEmpty ? 'Kontak tau' : name, style: const TextStyle(fontWeight: FontWeight.w700)),
                     subtitle: Text(pin.isNotEmpty ? 'PIN: $pin' : 'Kontak tersimpan offline', style: const TextStyle(fontSize: 12)),
                     onTap: () => _openChatFromMasterContact(c),

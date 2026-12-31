@@ -1,16 +1,18 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
-import '../screens/chat_screen.dart';
 import 'tau_bubble_avatar.dart';
 
 class ChatListTab extends StatefulWidget {
   final VoidCallback? onOpenContactsTab;
+  final Future<void> Function(Map<String, dynamic> contact)? onOpenChat;
 
-  const ChatListTab({super.key, this.onOpenContactsTab});
+  const ChatListTab({
+    super.key,
+    this.onOpenContactsTab,
+    this.onOpenChat,
+  });
 
   @override
   State<ChatListTab> createState() => _ChatListTabState();
@@ -44,9 +46,7 @@ class _ChatListTabState extends State<ChatListTab> {
 
   void _clearSelection() {
     if (_selectedUids.isEmpty) return;
-    setState(() {
-      _selectedUids.clear();
-    });
+    setState(() => _selectedUids.clear());
   }
 
   Future<void> _deleteSelectedChats() async {
@@ -58,15 +58,9 @@ class _ChatListTabState extends State<ChatListTab> {
         title: const Text('Hapus Chat'),
         content: Text('Hapus ${uids.length} percakapan terpilih dari daftar chat?'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Batal')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.redAccent,
-              foregroundColor: Colors.white,
-            ),
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Hapus'),
           ),
@@ -148,7 +142,9 @@ class _ChatListTabState extends State<ChatListTab> {
                 subtitle: const Text('Ketuk untuk terima, tolak, atau lewati.', style: TextStyle(fontSize: 11)),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () {
-                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Kelola permintaan kontak di banner tab Kontak / Chat.')));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Kelola permintaan kontak di banner tab Kontak / Chat.')),
+                  );
                 },
               ),
             );
@@ -175,11 +171,7 @@ class _ChatListTabState extends State<ChatListTab> {
                 TextButton.icon(
                   onPressed: _isDeleting ? null : _deleteSelectedChats,
                   icon: _isDeleting
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.delete_rounded, color: Colors.redAccent),
                   label: const Text('Hapus', style: TextStyle(color: Colors.redAccent)),
                 ),
@@ -197,10 +189,7 @@ class _ChatListTabState extends State<ChatListTab> {
                 return Center(
                   child: Padding(
                     padding: const EdgeInsets.all(20),
-                    child: Text(
-                      'Gagal memuat daftar chat: ${snapshot.error}',
-                      textAlign: TextAlign.center,
-                    ),
+                    child: Text('Gagal memuat daftar chat: ${snapshot.error}', textAlign: TextAlign.center),
                   ),
                 );
               }
@@ -222,16 +211,10 @@ class _ChatListTabState extends State<ChatListTab> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.chat_bubble_outline_rounded,
-                          size: 52,
-                          color: isDark ? Colors.white38 : Colors.black38,
-                        ),
+                        Icon(Icons.chat_bubble_outline_rounded, size: 52, color: isDark ? Colors.white38 : Colors.black38),
                         const SizedBox(height: 12),
                         Text(
-                          _searchQuery.isEmpty
-                              ? 'Belum ada percakapan aktif.'
-                              : 'Tidak ada chat yang cocok.',
+                          _searchQuery.isEmpty ? 'Belum ada percakapan aktif.' : 'Tidak ada chat yang cocok.',
                           style: const TextStyle(fontWeight: FontWeight.w600),
                         ),
                         if (widget.onOpenContactsTab != null && _searchQuery.isEmpty) ...[
@@ -264,29 +247,30 @@ class _ChatListTabState extends State<ChatListTab> {
                     selected: isSelected,
                     selectedTileColor: const Color(0xFF0098DA).withOpacity(0.12),
                     onLongPress: () => _toggleSelect(uid),
-                    onTap: () {
+                    onTap: () async {
                       if (_isSelectionMode) {
                         _toggleSelect(uid);
                         return;
                       }
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => ChatScreen(
-                            peerUid: uid,
-                            peerName: name.isEmpty ? 'Pengguna tau' : name,
-                            peerPin: pin,
-                            peerPhotoBase64: photoRaw,
-                          ),
-                        ),
-                      );
+                      final contact = <String, dynamic>{
+                        ...c,
+                        'uid': uid,
+                        'name': name.isEmpty ? 'Pengguna tau' : name,
+                        'pin': pin,
+                        'photoBase64': photoRaw,
+                      };
+                      if (widget.onOpenChat != null) {
+                        await widget.onOpenChat!(contact);
+                      } else if (widget.onOpenContactsTab != null) {
+                        widget.onOpenContactsTab!();
+                      }
                     },
                     leading: Stack(
                       children: [
                         TauBubbleAvatar(
                           name: name.isEmpty ? 'Pengguna tau' : name,
                           photoBase64: photoRaw,
-                          size: 46,
+                          size: 60,
                         ),
                         if (_isSelectionMode)
                           Positioned(
@@ -312,8 +296,9 @@ class _ChatListTabState extends State<ChatListTab> {
                         final summary = sumSnap.data;
                         final lastMsg = (summary?['lastMessage'] ?? '').toString().trim();
                         final isSentByMe = summary?['isSentByMe'] == true;
-                        final status = (summary?['status'] ?? '').toString().toUpperCase();
+                        final rawStatus = (summary?['status'] ?? '').toString().toUpperCase();
                         final isRead = summary?['isRead'] == true;
+                        final displayStatus = isRead ? 'R' : (rawStatus == 'R' ? 'R' : 'D');
 
                         if (lastMsg.isEmpty) {
                           return Text(
@@ -326,9 +311,9 @@ class _ChatListTabState extends State<ChatListTab> {
 
                         return Row(
                           children: [
-                            if (isSentByMe && status.isNotEmpty) ...[
+                            if (isSentByMe) ...[
                               Text(
-                                '$status ',
+                                '$displayStatus ',
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.bold,
