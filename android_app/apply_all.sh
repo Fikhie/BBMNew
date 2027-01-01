@@ -50,3 +50,18 @@ if missing:
     raise SystemExit(f"ERROR: Missing methods in firebase_chat_service.dart: {missing}")
 print("Verified all compatibility methods in", p)
 PY
+
+# Guard: pastikan tidak ada generic type terpotong pada hasil akhir
+if grep -rnE "StreamSubscription\?>|FutureBuilder\?>|StreamBuilder\?>|StreamBuilder<List>>|List> msgs" "${TARGET_DIR}/lib/"; then
+  echo "ERROR: Generic type terpotong terdeteksi di ${TARGET_DIR}/lib/ setelah apply_all.sh."
+  exit 1
+fi
+
+if command -v flutter >/dev/null 2>&1; then
+  echo "Menjalankan flutter pub get & flutter analyze pada ${TARGET_DIR}..."
+  (
+    cd "${TARGET_DIR}"
+    flutter pub get
+    flutter analyze
+  )
+fi

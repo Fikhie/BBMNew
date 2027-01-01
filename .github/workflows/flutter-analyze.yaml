@@ -1,0 +1,38 @@
+name: Flutter Analyze
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: BBMNew/android_app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.4"
+          channel: "stable"
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Guard broken generic types in lib/
+        shell: bash
+        run: |
+          if grep -rnE "StreamSubscription\?>|FutureBuilder\?>|StreamBuilder\?>|StreamBuilder<List>>|List> msgs" lib/; then
+            echo "ERROR: Generic type terpotong terdeteksi di lib/. Cek patch/overwrite sebelum build."
+            exit 1
+          fi
+
+      - name: Run Flutter Analyze
+        run: flutter analyze

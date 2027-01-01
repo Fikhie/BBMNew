@@ -24,14 +24,29 @@ else
   cp -R "$SCRIPT_DIR/lib" "$TMP_DIR/" 2>/dev/null || true
 fi
 
+# Jika ada salinan group_chat_screen.dart yang lebih baru di SCRIPT_DIR/lib/screens, utamakan
+if [ -f "$SCRIPT_DIR/lib/screens/group_chat_screen.dart" ]; then
+  mkdir -p "$TMP_DIR/lib/screens"
+  cp -f "$SCRIPT_DIR/lib/screens/group_chat_screen.dart" "$TMP_DIR/lib/screens/group_chat_screen.dart"
+fi
+
 echo "Menerapkan patch v24 ke: $TARGET_DIR"
 mkdir -p "$TARGET_DIR/lib"
 cp -R "$TMP_DIR/lib/." "$TARGET_DIR/lib/"
 
-echo "Menjalankan flutter pub get..."
+# Guard: pastikan tidak ada generic type terpotong setelah patch v24
+if grep -rnE "StreamSubscription\?>|FutureBuilder\?>|StreamBuilder\?>|StreamBuilder<List>>|List> msgs" "$TARGET_DIR/lib/"; then
+  echo "ERROR: Generic type terpotong terdeteksi di $TARGET_DIR/lib/ setelah patch v24."
+  exit 1
+fi
+
+echo "Menjalankan flutter pub get & flutter analyze..."
 (
   cd "$TARGET_DIR"
   flutter pub get
+  if command -v flutter >/dev/null 2>&1; then
+    flutter analyze
+  fi
 )
 
-echo "Selesai! Patch v24 berhasil diterapkan ke $TARGET_DIR."
+echo "Selesai! Patch v24 berhasil diterapkan dan terverifikasi ke $TARGET_DIR."
