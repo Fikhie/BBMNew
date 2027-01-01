@@ -771,7 +771,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
 
   void _openGroupInfoSheet() {
     final isDark = appThemeService.isDarkMode;
-    final photoBytes = _tryDecodeBase64(_groupPhotoBase64);
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -858,7 +857,6 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     final myUid = _chatService.currentUid;
     final isDark = appThemeService.isDarkMode;
     final inputBarBg = isDark ? const Color(0xFF1A2028) : Colors.white;
-    final photoBytes = _tryDecodeBase64(_groupPhotoBase64);
 
     return Scaffold(
       resizeToAvoidBottomInset: true,
