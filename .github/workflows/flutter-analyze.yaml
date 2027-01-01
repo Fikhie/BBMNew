@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: BBMNew/android_app
+        working-directory: android_app
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
