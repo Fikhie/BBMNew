@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
-import 'tau_bubble_avatar.dart';
+import '../widgets/tau_bubble_avatar.dart';
 
 class ChatListTab extends StatefulWidget {
   final VoidCallback? onOpenContactsTab;
