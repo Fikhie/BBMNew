@@ -101,10 +101,10 @@ class _ChatListTabState extends State<ChatListTab> {
 
     return Column(
       children: [
-        StreamBuilder<List>>(
+        StreamBuilder<List<dynamic>>(
           stream: _chatService.streamIncomingContactRequests(),
           builder: (context, reqSnap) {
-            final pendingCount = (reqSnap.data ?? const >[]).length;
+            final pendingCount = (reqSnap.data ?? const <dynamic>[]).length;
             if (pendingCount <= 0) return const SizedBox.shrink();
             return Container(
               margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
@@ -356,3 +356,6 @@ class _ChatListTabState extends State<ChatListTab> {
     );
   }
 }
+```[cite: 7]
+
+Catatan kecil: jika ternyata `streamIncomingContactRequests()` di `FirebaseChatService` mengembalikan `List>` (bukan `List<dynamic>`), ubah saja tipe `StreamBuilder`-nya agar konsisten dengan `snapshot.data`.
