@@ -1,0 +1,56 @@
+[33mcommit b94d3ca6c8fc5eb2973b4c09efba9286177431bb[m
+Author: Fikhie <88779501+Fikhie@users.noreply.github.com>
+Date:   Fri Jan 1 18:49:28 2027 +0700
+
+    tau 44
+
+[1mdiff --git a/android_app/lib/screens/chat_list_tab.dart b/android_app/lib/screens/chat_list_tab.dart[m
+[1mindex a23b918..57a9c90 100644[m
+[1m--- a/android_app/lib/screens/chat_list_tab.dart[m
+[1m+++ b/android_app/lib/screens/chat_list_tab.dart[m
+[36m@@ -120,10 +120,10 @@[m [mclass _ChatListTabState extends State<ChatListTab> {[m
+             onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),[m
+           ),[m
+         ),[m
+[31m-        StreamBuilder<List<dynamic>>([m
+[32m+[m[32m        StreamBuilder<List>>([m
+           stream: _chatService.streamIncomingContactRequests(),[m
+           builder: (context, reqSnap) {[m
+[31m-            final pendingCount = (reqSnap.data ?? const <dynamic>[]).length;[m
+[32m+[m[32m            final pendingCount = (reqSnap.data ?? const >[]).length;[m
+             if (pendingCount <= 0) return const SizedBox.shrink();[m
+             return Container([m
+               margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),[m
+[36m@@ -358,4 +358,7 @@[m [mclass _ChatListTabState extends State<ChatListTab> {[m
+       ],[m
+     );[m
+   }[m
+[31m-}[m
+\ No newline at end of file[m
+[32m+[m[32m}[m
+[32m+[m[32m```[cite: 5, 6][m
+[32m+[m
+[32m+[m[32mSetelah di-commit ke branch yang sama, guard `grep` seharusnya lewat dan `flutter analyze` bisa langsung mengevaluasi sisa proyek.[m
+\ No newline at end of file[m
+
+[33mcommit 4ef8efb5512b15d50b63f0b503cf731d362d7c00[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Author: Fikhie <88779501+Fikhie@users.noreply.github.com>
+Date:   Fri Jan 1 18:52:42 2027 +0700
+
+    tau 44
+
+[1mdiff --git a/android_app/lib/screens/chat_list_tab.dart b/android_app/lib/screens/chat_list_tab.dart[m
+[1mindex 57a9c90..5b64715 100644[m
+[1m--- a/android_app/lib/screens/chat_list_tab.dart[m
+[1m+++ b/android_app/lib/screens/chat_list_tab.dart[m
+[36m@@ -358,7 +358,4 @@[m [mclass _ChatListTabState extends State<ChatListTab> {[m
+       ],[m
+     );[m
+   }[m
+[31m-}[m
+[31m-```[cite: 5, 6][m
+[31m-[m
+[31m-Setelah di-commit ke branch yang sama, guard `grep` seharusnya lewat dan `flutter analyze` bisa langsung mengevaluasi sisa proyek.[m
+\ No newline at end of file[m
+[32m+[m[32m}[m
+\ No newline at end of file[m
