@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
@@ -355,7 +355,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _sendPing() async {
     setState(() => _showMoreMenu = false);
-    if (await Vibration.hasVibrator() ?? false) Vibration.vibrate(duration: 350);
+    if (await Vibration.hasVibrator()) Vibration.vibrate(duration: 350);
     await _chatService.unhideChatPeer(widget.peerUid);
     await _chatService.sendMessage(peerUid: widget.peerUid, text: 'PING!!!', isPing: true);
     _scrollToBottom(force: true);
@@ -812,7 +812,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               }
                             },
                             child: Container(
-                              color: isChecked ? const Color(0xFF0098DA).withOpacity(0.14) : Colors.transparent,
+                              color: isChecked ? const Color(0xFF0098DA).withValues(alpha: 0.14) : Colors.transparent,
                               padding: const EdgeInsets.symmetric(vertical: 2),
                               child: Row(
                                 mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
@@ -892,7 +892,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (_isRecording)
             Container(
               width: double.infinity,
-              color: Colors.red.withOpacity(0.2),
+              color: Colors.red.withValues(alpha: 0.2),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Text('Merekam voice... ${_recordSec}s (tekan ikon mic lagi untuk kirim)', style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600)),
             ),

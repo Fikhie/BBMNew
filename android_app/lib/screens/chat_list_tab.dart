@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
-import 'tau_bubble_avatar.dart';
+import '../widgets/tau_bubble_avatar.dart';
 
 class ChatListTab extends StatefulWidget {
   final VoidCallback? onOpenContactsTab;
@@ -120,17 +120,18 @@ class _ChatListTabState extends State<ChatListTab> {
             onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
           ),
         ),
-        StreamBuilder<List>>(
+        StreamBuilder<List<Map<String, dynamic>>>(
           stream: _chatService.streamIncomingContactRequests(),
           builder: (context, reqSnap) {
-            final pendingCount = (reqSnap.data ?? const >[]).length;
+            final pendingCount =
+                (reqSnap.data ?? const <Map<String, dynamic>>[]).length;
             if (pendingCount <= 0) return const SizedBox.shrink();
             return Container(
               margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
               decoration: BoxDecoration(
-                color: const Color(0xFFF27624).withOpacity(0.14),
+                color: const Color(0xFFF27624).withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFF27624).withOpacity(0.45)),
+                border: Border.all(color: const Color(0xFFF27624).withValues(alpha: 0.45)),
               ),
               child: ListTile(
                 dense: true,
@@ -183,7 +184,7 @@ class _ChatListTabState extends State<ChatListTab> {
             ),
           ),
         Expanded(
-          child: StreamBuilder<List>>(
+          child: StreamBuilder<List<Map<String, dynamic>>>(
             stream: _chatService.streamChatList(),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
@@ -198,7 +199,8 @@ class _ChatListTabState extends State<ChatListTab> {
                 );
               }
 
-              final rawChats = snapshot.data ?? const >[];
+              final rawChats =
+                  snapshot.data ?? const <Map<String, dynamic>>[];
               final chats = _searchQuery.isEmpty
                   ? rawChats
                   : rawChats.where((item) {
@@ -251,7 +253,7 @@ class _ChatListTabState extends State<ChatListTab> {
 
                   return ListTile(
                     selected: isSelected,
-                    selectedTileColor: const Color(0xFF0098DA).withOpacity(0.12),
+                    selectedTileColor: const Color(0xFF0098DA).withValues(alpha: 0.12),
                     onLongPress: () => _toggleSelect(uid),
                     onTap: () async {
                       if (_isSelectionMode) {
@@ -296,7 +298,7 @@ class _ChatListTabState extends State<ChatListTab> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
-                    subtitle: StreamBuilder?>(
+                    subtitle: StreamBuilder<Map<String, dynamic>?>(
                       stream: _chatService.streamChatSummary(uid),
                       builder: (context, sumSnap) {
                         final summary = sumSnap.data;

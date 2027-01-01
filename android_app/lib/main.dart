@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'screens/auth_screen.dart';
@@ -58,6 +58,9 @@ class TauClassicApp extends StatelessWidget {
       animation: appThemeService,
       builder: (context, _) {
         return MaterialApp(
+          builder: (context, child) {
+            return MaterialUiCompatibilityBridge(child: child!);
+          },
           navigatorKey: tauNavigatorKey,
           title: 'tau',
           debugShowCheckedModeBanner: false,

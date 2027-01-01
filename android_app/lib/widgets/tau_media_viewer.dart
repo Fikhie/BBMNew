@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -238,7 +238,7 @@ class _FullVideoViewerScreenState extends State<_FullVideoViewerScreen> {
                 width: 96,
                 height: 96,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF0098DA).withOpacity(0.22),
+                  color: const Color(0xFF0098DA).withValues(alpha: 0.22),
                   shape: BoxShape.circle,
                   border: Border.all(color: const Color(0xFF0098DA), width: 2),
                 ),

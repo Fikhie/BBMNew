@@ -1,8 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
-import 'dart:convert';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
@@ -448,7 +447,7 @@ class _HomeScreenState extends State<HomeScreen> {
               TextField(controller: statusCtrl, maxLines: 2, decoration: const InputDecoration(hintText: 'Tulis status terbaru Anda...', border: OutlineInputBorder())),
               const SizedBox(height: 10),
               DropdownButtonFormField<String>(
-                value: selectedMood,
+                initialValue: selectedMood,
                 decoration: const InputDecoration(labelText: 'Mode Status', border: OutlineInputBorder()),
                 items: const [
                   DropdownMenuItem(value: 'Online', child: Text('Online')),
@@ -661,7 +660,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF0098DA).withOpacity(0.16),
+                              color: const Color(0xFF0098DA).withValues(alpha: 0.16),
                               borderRadius: BorderRadius.circular(5),
                               border: Border.all(color: const Color(0xFF0098DA)),
                             ),

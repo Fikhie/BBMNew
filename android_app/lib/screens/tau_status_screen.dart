@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
@@ -891,9 +891,6 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
     final author = _resolveAuthor(status);
     final authorName = author['name'] as String;
     final isMine = author['isMine'] as bool;
-    final photoRaw = author['photoBase64'] as String;
-    final photoBytes = _tryDecodeBase64(photoRaw);
-    final initial = authorName.isNotEmpty ? authorName[0].toUpperCase() : 'T';
 
     final mediaType = (status['mediaType'] ?? '').toString().toLowerCase();
     final mediaBase64 = (status['mediaBase64'] ?? '').toString();

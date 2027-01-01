@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
@@ -38,7 +38,6 @@ class GroupChatScreen extends StatefulWidget {
 
 class _GroupChatScreenState extends State<GroupChatScreen> {
   final FirebaseChatService _chatService = FirebaseChatService();
-  final LocalStoreService _localStore = LocalStoreService.instance;
   final SoundService _soundService = SoundService();
   final TextEditingController _msgCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
@@ -307,7 +306,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
 
   Future<void> _sendPing() async {
     setState(() => _showMoreMenu = false);
-    if (await Vibration.hasVibrator() ?? false) Vibration.vibrate(duration: 350);
+    if (await Vibration.hasVibrator()) Vibration.vibrate(duration: 350);
     await _chatService.sendGroupMessage(groupId: widget.groupId, senderName: widget.myName, text: 'PING!!!', isPing: true);
     _scrollToBottom(force: true);
   }
@@ -837,7 +836,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
           if (_isRecording)
             Container(
               width: double.infinity,
-              color: Colors.red.withOpacity(0.2),
+              color: Colors.red.withValues(alpha: 0.2),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Text('Merekam voice grup... ${_recordSec}s (tekan ikon mic lagi untuk kirim)', style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.w600)),
             ),

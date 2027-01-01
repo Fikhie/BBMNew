@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../services/call_signaling_service.dart';
 import '../widgets/tau_bubble_avatar.dart';
