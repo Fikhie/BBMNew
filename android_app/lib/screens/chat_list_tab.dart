@@ -359,6 +359,3 @@ class _ChatListTabState extends State<ChatListTab> {
     );
   }
 }
-```[cite: 5, 6]
-
-Setelah di-commit ke branch yang sama, guard `grep` seharusnya lewat dan `flutter analyze` bisa langsung mengevaluasi sisa proyek.
