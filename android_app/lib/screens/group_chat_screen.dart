@@ -75,7 +75,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
   Map<String, dynamic> _groupMembers = {};
   Map<String, dynamic> _groupAdmins = {};
   String _groupOwnerUid = '';
-  StreamSubscription?>? _groupMetaSub;
+  StreamSubscription<Map<String, dynamic>?>? _groupMetaSub;
 
   @override
   void initState() {
@@ -127,7 +127,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
     });
   }
 
-  void _handleIncomingSound(List> msgs, String myUid) {
+  void _handleIncomingSound(List<Map<String, dynamic>> msgs, String myUid) {
     final currentIds = msgs.map((m) => (m['id'] ?? '').toString()).where((id) => id.isNotEmpty).toSet();
     if (!_initializedStream) {
       _notifiedMsgIds.addAll(currentIds);
@@ -484,7 +484,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               const Padding(padding: EdgeInsets.all(16), child: Text('Tambah Anggota dari Kontak', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold))),
               const Divider(height: 1),
               Expanded(
-                child: StreamBuilder<List>>(
+                child: StreamBuilder<List<Map<String, dynamic>>>(
                   stream: _localStore.streamContactsMaster(),
                   builder: (context, snapshot) {
                     final contacts = snapshot.data ?? [];
@@ -540,7 +540,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
       builder: (ctx) => SafeArea(
         child: SizedBox(
           height: MediaQuery.of(context).size.height * 0.68,
-          child: StreamBuilder?>(
+          child: StreamBuilder<Map<String, dynamic>?>(
             stream: _chatService.streamGroupById(widget.groupId),
             builder: (context, snapshot) {
               final gData = snapshot.data;
@@ -562,7 +562,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                               final isOwner = mUid == ownerUid;
                               final isAdmin = isOwner || adminsMap[mUid] == true;
                               final isMe = mUid == myUid;
-                              return FutureBuilder?>(
+                              return FutureBuilder<Map<String, dynamic>?>(
                                 future: _chatService.getUserByUid(mUid),
                                 builder: (context, uSnap) {
                                   final uData = uSnap.data;
@@ -709,7 +709,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
               ),
               const Divider(height: 1),
               Expanded(
-                child: StreamBuilder?>(
+                child: StreamBuilder<Map<String, dynamic>?>(
                   stream: _chatService.streamGroupById(widget.groupId),
                   builder: (context, snapshot) {
                     final gData = snapshot.data;
@@ -727,7 +727,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
                         final isOwner = mUid == ownerUid;
                         final isAdmin = isOwner || adminsMap[mUid] == true;
                         final isMe = mUid == myUid;
-                        return FutureBuilder?>(
+                        return FutureBuilder<Map<String, dynamic>?>(
                           future: _chatService.getUserByUid(mUid),
                           builder: (context, uSnap) {
                             final uData = uSnap.data;
@@ -971,7 +971,7 @@ class _GroupChatScreenState extends State<GroupChatScreen> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: StreamBuilder<List>>(
+                  child: StreamBuilder<List<Map<String, dynamic>>>(
                     stream: _chatService.streamGroupMessages(widget.groupId),
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
