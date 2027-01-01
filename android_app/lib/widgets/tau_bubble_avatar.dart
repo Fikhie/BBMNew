@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 class TauBubbleAvatar extends StatelessWidget {
   final String name;
@@ -66,8 +66,8 @@ class TauBubbleAvatar extends StatelessWidget {
                   ? Transform(
                       alignment: Alignment.center,
                       transform: Matrix4.identity()
-                        ..translate(cropOffsetX * size, cropOffsetY * size)
-                        ..scale(cropScale),
+                        ..translateByDouble(cropOffsetX * size, cropOffsetY * size, 0, 1)
+                        ..scaleByDouble(cropScale, cropScale, cropScale, 1),
                       child: Image.memory(bytes, fit: BoxFit.cover),
                     )
                   : Container(
@@ -109,7 +109,7 @@ class TauBubbleAvatar extends StatelessWidget {
                   decoration: BoxDecoration(
                     borderRadius: BorderRadius.circular(size * 0.08),
                     border: Border.all(
-                      color: isDark ? Colors.white.withOpacity(0.85) : const Color(0xFF121820),
+                      color: isDark ? Colors.white.withValues(alpha: 0.85) : const Color(0xFF121820),
                       width: math.max(1.2, size * 0.022),
                     ),
                   ),
@@ -132,8 +132,8 @@ class TauBubbleAvatar extends StatelessWidget {
                             child: Transform(
                               alignment: Alignment.center,
                               transform: Matrix4.identity()
-                                ..translate(safeDx, safeDy)
-                                ..scale(safeScale * 1.38),
+                                ..translateByDouble(safeDx, safeDy, 0, 1)
+                                ..scaleByDouble(safeScale * 1.38, safeScale * 1.38, safeScale * 1.38, 1),
                               child: Image.memory(
                                 bytes,
                                 fit: BoxFit.cover,
@@ -330,8 +330,8 @@ class _TauAvatarCropDialogState extends State<TauAvatarCropDialog> {
                                 child: Transform(
                                   alignment: Alignment.center,
                                   transform: Matrix4.identity()
-                                    ..translate(_offsetX * previewSize, _offsetY * previewSize)
-                                    ..scale(_scale * 1.38),
+                                    ..translateByDouble(_offsetX * previewSize, _offsetY * previewSize, 0, 1)
+                                    ..scaleByDouble(_scale * 1.38, _scale * 1.38, _scale * 1.38, 1),
                                   child: Image.memory(
                                     widget.imageBytes,
                                     fit: BoxFit.cover,

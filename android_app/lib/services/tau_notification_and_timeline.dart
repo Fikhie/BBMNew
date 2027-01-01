@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 enum ChatTimelineEntryType {
   textMessage,
@@ -179,7 +179,7 @@ class ChatChronologicalTimeline extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 10),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
         decoration: BoxDecoration(
-          color: Colors.grey.withOpacity(0.18),
+          color: Colors.grey.withValues(alpha: 0.18),
           borderRadius: BorderRadius.circular(12),
         ),
         child: Text(
@@ -229,9 +229,9 @@ class ChatChronologicalTimeline extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5, horizontal: 16),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
           decoration: BoxDecoration(
-            color: iconColor.withOpacity(0.10),
+            color: iconColor.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: iconColor.withOpacity(0.32)),
+            border: Border.all(color: iconColor.withValues(alpha: 0.32)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -260,7 +260,7 @@ class ChatChronologicalTimeline extends StatelessWidget {
   Widget _buildDefaultMessageBubble(ChatTimelineEntry entry) {
     final clock = _formatClock(entry.timestampMs);
     final align = entry.isMine ? Alignment.centerRight : Alignment.centerLeft;
-    final bubbleColor = entry.isMine ? const Color(0xFF0098DA) : Colors.grey.withOpacity(0.18);
+    final bubbleColor = entry.isMine ? const Color(0xFF0098DA) : Colors.grey.withValues(alpha: 0.18);
     final textColor = entry.isMine ? Colors.white : null;
 
     String prefix = '';

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
@@ -463,9 +463,9 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: const Color(0xFF0098DA).withOpacity(0.12),
+          color: const Color(0xFF0098DA).withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: const Color(0xFF0098DA).withOpacity(0.35)),
+          border: Border.all(color: const Color(0xFF0098DA).withValues(alpha: 0.35)),
         ),
         child: const Row(
           mainAxisSize: MainAxisSize.min,
@@ -482,15 +482,17 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
   @override
   Widget build(BuildContext context) {
     final decodedBytes = _decodePhoto(_photoBase64);
-    return WillPopScope(
-      onWillPop: () async {
-        Navigator.pop(context, {
-          'groupName': _groupName,
-          'photoBase64': _photoBase64,
-          'members': _members,
-          'adminPins': _adminPins.toList(),
-        });
-        return false;
+    return PopScope<Object?>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) {
+          Navigator.pop(context, {
+            'groupName': _groupName,
+            'photoBase64': _photoBase64,
+            'members': _members,
+            'adminPins': _adminPins.toList(),
+          });
+        }
       },
       child: Scaffold(
         appBar: AppBar(
@@ -520,7 +522,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                       children: [
                         CircleAvatar(
                           radius: 34,
-                          backgroundColor: const Color(0xFF0098DA).withOpacity(0.16),
+                          backgroundColor: const Color(0xFF0098DA).withValues(alpha: 0.16),
                           backgroundImage: decodedBytes != null ? MemoryImage(decodedBytes) : null,
                           child: decodedBytes == null
                               ? const Icon(Icons.groups_rounded, size: 34, color: Color(0xFF0098DA))
@@ -570,7 +572,7 @@ class _GroupInfoScreenState extends State<GroupInfoScreen> {
                         trailing: admin
                             ? Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(color: const Color(0xFF0098DA).withOpacity(0.14), borderRadius: BorderRadius.circular(6)),
+                                decoration: BoxDecoration(color: const Color(0xFF0098DA).withValues(alpha: 0.14), borderRadius: BorderRadius.circular(6)),
                                 child: const Text('Admin', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Color(0xFF0098DA))),
                               )
                             : null,

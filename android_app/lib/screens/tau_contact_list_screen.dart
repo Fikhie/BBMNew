@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../services/firebase_chat_service.dart';
 import 'call_screen.dart';
 import 'chat_screen.dart';
@@ -194,7 +194,7 @@ class _TauContactListScreenState extends State<TauContactListScreen> {
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF27624).withOpacity(0.18),
+                        color: const Color(0xFFF27624).withValues(alpha: 0.18),
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(color: const Color(0xFFF27624)),
                       ),
