@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
@@ -14,6 +14,7 @@ import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
 import '../services/sound_service.dart';
+import '../widgets/tau_media_viewer.dart';
 import 'call_screen.dart';
 import 'emoji_picker_bar.dart';
 import 'user_profile_screen.dart';
@@ -68,8 +69,10 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _showEmoji = false;
   bool _showMoreMenu = false;
 
-  final Set<String> _selectedMsgIds = {};
+  final Set<String> _selectedMsgIds = <String>{};
+  final Map<String, Map<String, dynamic>> _latestMsgMap = <String, Map<String, dynamic>>{};
   bool _isDeletingMsgs = false;
+  Stream<List<Map<String, dynamic>>>? _messagesStream;
 
   bool get _isSelectionMode => _selectedMsgIds.isNotEmpty;
 
@@ -79,6 +82,7 @@ class _ChatScreenState extends State<ChatScreen> {
     _resolvedPeerName = widget.peerName;
     _resolvedPeerPin = widget.peerPin;
     _resolvedPeerPhotoBase64 = (widget.peerPhotoBase64 ?? '').trim();
+    _messagesStream = _chatService.streamMessages(widget.peerUid);
     _scrollCtrl.addListener(_onScrollChanged);
     _syncPeerFromMasterContact();
     _contactSub = _localStore.changes.listen((_) => _syncPeerFromMasterContact());
@@ -112,16 +116,6 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Uint8List? _tryDecodeBase64(String raw) {
-    if (raw.trim().isEmpty) return null;
-    try {
-      final cleaned = raw.contains(',') ? raw.split(',').last.trim() : raw.trim();
-      return base64Decode(cleaned);
-    } catch (_) {
-      return null;
-    }
-  }
-
   void _openPeerProfile() {
     Navigator.push(
       context,
@@ -140,9 +134,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void _toggleMsgSelection(String msgId) {
     if (msgId.trim().isEmpty || _isDeletingMsgs) return;
     setState(() {
-      if (_selectedMsgIds.contains(msgId)) {
-        _selectedMsgIds.remove(msgId);
-      } else {
+      if (!_selectedMsgIds.remove(msgId)) {
         _selectedMsgIds.add(msgId);
       }
     });
@@ -249,7 +241,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _scrollToBottom({bool animated = true, bool force = false}) {
-    void runJump() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollCtrl.hasClients) return;
       if (!force && _initialScrolled && !_isNearBottom()) return;
       if (!animated || force) {
@@ -261,10 +253,6 @@ class _ChatScreenState extends State<ChatScreen> {
           curve: Curves.easeOut,
         );
       }
-    }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      runJump();
-      Future.delayed(const Duration(milliseconds: 80), runJump);
     });
   }
 
@@ -581,7 +569,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final isDark = appThemeService.isDarkMode;
     final inputBarBg = isDark ? const Color(0xFF1A2028) : Colors.white;
     final actionRowBg = isDark ? const Color(0xFF141920) : const Color(0xFFF3F6F9);
-    final photoBytes = _tryDecodeBase64(_resolvedPeerPhotoBase64);
+    final photoBytes = TauMediaViewerHelper.decodeCachedBase64('peer_${widget.peerUid}', _resolvedPeerPhotoBase64);
     final initial = _resolvedPeerName.trim().isNotEmpty ? _resolvedPeerName.trim()[0].toUpperCase() : 'T';
 
     return Scaffold(
@@ -590,6 +578,21 @@ class _ChatScreenState extends State<ChatScreen> {
               leading: IconButton(icon: const Icon(Icons.close_rounded), tooltip: 'Batal pilih', onPressed: _isDeletingMsgs ? null : _clearMsgSelection),
               title: Text('${_selectedMsgIds.length} pesan dipilih'),
               actions: [
+                IconButton(
+                  icon: const Icon(Icons.copy_rounded),
+                  tooltip: 'Salin Pesan Terpilih',
+                  onPressed: () {
+                    final texts = _selectedMsgIds
+                        .map((id) => (_latestMsgMap[id]?['text'] ?? '').toString())
+                        .where((t) => t.isNotEmpty)
+                        .join('\n');
+                    Clipboard.setData(ClipboardData(text: texts));
+                    _clearMsgSelection();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Pesan terpilih disalin.')),
+                    );
+                  },
+                ),
                 IconButton(
                   icon: _isDeletingMsgs ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.delete_rounded, color: Colors.redAccent),
                   tooltip: 'Hapus Pesan Terpilih',
@@ -635,7 +638,7 @@ class _ChatScreenState extends State<ChatScreen> {
               children: [
                 Positioned.fill(
                   child: StreamBuilder<List<Map<String, dynamic>>>(
-                    stream: _chatService.streamMessages(widget.peerUid),
+                    stream: _messagesStream,
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
                         return ListView(
@@ -643,7 +646,10 @@ class _ChatScreenState extends State<ChatScreen> {
                           children: [SizedBox(height: MediaQuery.of(context).size.height * 0.55, child: Center(child: Padding(padding: const EdgeInsets.all(16), child: Text('Gagal memuat pesan: ${snapshot.error}', textAlign: TextAlign.center))))],
                         );
                       }
-                      final msgs = snapshot.data ?? [];
+                      final msgs = snapshot.data ?? const <Map<String, dynamic>>[];
+                      _latestMsgMap
+                        ..clear()
+                        ..addEntries(msgs.map((m) => MapEntry((m['id'] ?? '').toString(), m)));
                       if (msgs.isNotEmpty) {
                         final newestId = (msgs.last['id'] ?? '').toString();
                         final newestSender = (msgs.last['senderUid'] ?? '').toString();
@@ -683,29 +689,120 @@ class _ChatScreenState extends State<ChatScreen> {
                           final isMe = senderUid == myUid;
                           final text = (m['text'] ?? '').toString();
                           final isPing = m['isPing'] == true;
-                          final type = (m['type'] ?? 'text').toString();
+                          final kind = TauMediaViewerHelper.normalizeMediaType(m);
                           final audioBase64 = (m['audioBase64'] ?? '').toString();
-                          final mediaBase64 = (m['mediaBase64'] ?? '').toString();
+                          final mediaBase64 = TauMediaViewerHelper.extractBase64(m);
+                          final mediaUrl = TauMediaViewerHelper.extractMediaUrl(m);
                           final durationSec = (m['audioDurationSec'] ?? 0).toString();
                           final status = (m['status'] ?? 'D').toString();
                           final isChecked = _selectedMsgIds.contains(msgId);
 
                           Widget contentWidget;
-                          if (type == 'voice') {
+                          if (kind == 'voice') {
                             contentWidget = InkWell(
                               onTap: () => _playVoice(msgId, audioBase64),
-                              child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(_playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill, color: Colors.white), const SizedBox(width: 8), Text('Voice (${durationSec}s)', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600))]),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(_playingMsgId == msgId ? Icons.stop_circle : Icons.play_circle_fill, color: Colors.white),
+                                  const SizedBox(width: 8),
+                                  Text('Voice (${durationSec}s)', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                                ],
+                              ),
                             );
-                          } else if (type == 'photo' && mediaBase64.isNotEmpty) {
-                            final imgBytes = _tryDecodeBase64(mediaBase64);
-                            contentWidget = imgBytes != null
-                                ? Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(imgBytes, width: 190, fit: BoxFit.cover)), if (text.isNotEmpty) ...[const SizedBox(height: 4), Text(text, style: const TextStyle(color: Colors.white, fontSize: 12))]])
-                                : Text(text, style: const TextStyle(color: Colors.white));
+                          } else if (kind == 'photo') {
+                            final imgBytes = mediaBase64.isNotEmpty
+                                ? TauMediaViewerHelper.decodeCachedBase64('chat_$msgId', mediaBase64)
+                                : null;
+                            contentWidget = GestureDetector(
+                              onTap: () {
+                                if (_isSelectionMode) {
+                                  _toggleMsgSelection(msgId);
+                                } else {
+                                  TauMediaViewerHelper.openMediaViewer(context, message: m, cacheKey: 'chat_$msgId');
+                                }
+                              },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: imgBytes != null
+                                        ? Image.memory(imgBytes, width: 210, fit: BoxFit.cover, gaplessPlayback: true)
+                                        : (mediaUrl.isNotEmpty
+                                            ? Image.network(mediaUrl, width: 210, fit: BoxFit.cover, gaplessPlayback: true)
+                                            : Container(
+                                                width: 210,
+                                                height: 130,
+                                                color: Colors.black26,
+                                                alignment: Alignment.center,
+                                                child: const Icon(Icons.broken_image_rounded, color: Colors.white70),
+                                              )),
+                                  ),
+                                  if (text.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                                  ],
+                                ],
+                              ),
+                            );
+                          } else if (kind == 'video') {
+                            final thumbBytes = mediaBase64.isNotEmpty
+                                ? TauMediaViewerHelper.decodeCachedBase64('chat_vid_$msgId', mediaBase64)
+                                : null;
+                            contentWidget = GestureDetector(
+                              onTap: () {
+                                if (_isSelectionMode) {
+                                  _toggleMsgSelection(msgId);
+                                } else {
+                                  TauMediaViewerHelper.openMediaViewer(context, message: m, cacheKey: 'chat_vid_$msgId');
+                                }
+                              },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: thumbBytes != null
+                                            ? Image.memory(thumbBytes, width: 210, height: 135, fit: BoxFit.cover, gaplessPlayback: true)
+                                            : Container(
+                                                width: 210,
+                                                height: 135,
+                                                color: Colors.black45,
+                                              ),
+                                      ),
+                                      Container(
+                                        padding: const EdgeInsets.all(10),
+                                        decoration: const BoxDecoration(color: Colors.black54, shape: BoxShape.circle),
+                                        child: const Icon(Icons.play_arrow_rounded, color: Colors.white, size: 30),
+                                      ),
+                                    ],
+                                  ),
+                                  if (text.isNotEmpty) ...[
+                                    const SizedBox(height: 4),
+                                    Text(text, style: const TextStyle(color: Colors.white, fontSize: 12)),
+                                  ],
+                                ],
+                              ),
+                            );
                           } else {
-                            contentWidget = Text(text, style: TextStyle(color: Colors.white, fontWeight: isPing ? FontWeight.w900 : FontWeight.normal, fontSize: isPing ? 16 : 14));
+                            contentWidget = Text(
+                              text,
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: isPing ? FontWeight.w900 : FontWeight.normal,
+                                fontSize: isPing ? 16 : 14,
+                              ),
+                            );
                           }
 
                           return InkWell(
+                            key: ValueKey('chat_msg_$msgId'),
                             onLongPress: () => _toggleMsgSelection(msgId),
                             onTap: () {
                               if (_isSelectionMode) {
@@ -721,7 +818,14 @@ class _ChatScreenState extends State<ChatScreen> {
                                 mainAxisAlignment: isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
                                 children: [
                                   if (_isSelectionMode && !isMe)
-                                    Padding(padding: const EdgeInsets.only(right: 6), child: Icon(isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: isChecked ? const Color(0xFF0098DA) : Colors.grey, size: 20)),
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 6),
+                                      child: Icon(
+                                        isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                        color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
+                                        size: 20,
+                                      ),
+                                    ),
                                   Flexible(
                                     child: Container(
                                       margin: const EdgeInsets.only(bottom: 6),
@@ -737,14 +841,28 @@ class _ChatScreenState extends State<ChatScreen> {
                                           contentWidget,
                                           if (isMe) ...[
                                             const SizedBox(height: 4),
-                                            Text(status, style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: status == 'R' ? Colors.lightGreenAccent : Colors.white70)),
+                                            Text(
+                                              status,
+                                              style: TextStyle(
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.bold,
+                                                color: status == 'R' ? Colors.lightGreenAccent : Colors.white70,
+                                              ),
+                                            ),
                                           ],
                                         ],
                                       ),
                                     ),
                                   ),
                                   if (_isSelectionMode && isMe)
-                                    Padding(padding: const EdgeInsets.only(left: 6), child: Icon(isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded, color: isChecked ? const Color(0xFF0098DA) : Colors.grey, size: 20)),
+                                    Padding(
+                                      padding: const EdgeInsets.only(left: 6),
+                                      child: Icon(
+                                        isChecked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                                        color: isChecked ? const Color(0xFF0098DA) : Colors.grey,
+                                        size: 20,
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
