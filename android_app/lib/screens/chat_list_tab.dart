@@ -120,10 +120,11 @@ class _ChatListTabState extends State<ChatListTab> {
             onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
           ),
         ),
-        StreamBuilder<List>>(
+        StreamBuilder<List<Map<String, dynamic>>>(
           stream: _chatService.streamIncomingContactRequests(),
           builder: (context, reqSnap) {
-            final pendingCount = (reqSnap.data ?? const >[]).length;
+            final pendingCount =
+                (reqSnap.data ?? const <Map<String, dynamic>>[]).length;
             if (pendingCount <= 0) return const SizedBox.shrink();
             return Container(
               margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
@@ -183,7 +184,7 @@ class _ChatListTabState extends State<ChatListTab> {
             ),
           ),
         Expanded(
-          child: StreamBuilder<List>>(
+          child: StreamBuilder<List<Map<String, dynamic>>>(
             stream: _chatService.streamChatList(),
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting && !snapshot.hasData) {
@@ -198,7 +199,8 @@ class _ChatListTabState extends State<ChatListTab> {
                 );
               }
 
-              final rawChats = snapshot.data ?? const >[];
+              final rawChats =
+                  snapshot.data ?? const <Map<String, dynamic>>[];
               final chats = _searchQuery.isEmpty
                   ? rawChats
                   : rawChats.where((item) {
@@ -296,7 +298,7 @@ class _ChatListTabState extends State<ChatListTab> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
-                    subtitle: StreamBuilder?>(
+                    subtitle: StreamBuilder<Map<String, dynamic>?>(
                       stream: _chatService.streamChatSummary(uid),
                       builder: (context, sumSnap) {
                         final summary = sumSnap.data;
