@@ -284,4 +284,3 @@ class _FullVideoViewerScreenState extends State<_FullVideoViewerScreen> {
     );
   }
 }
-```[cite: 8, 12]
