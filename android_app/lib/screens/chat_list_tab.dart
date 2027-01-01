@@ -171,7 +171,11 @@ class _ChatListTabState extends State<ChatListTab> {
                 TextButton.icon(
                   onPressed: _isDeleting ? null : _deleteSelectedChats,
                   icon: _isDeleting
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
                       : const Icon(Icons.delete_rounded, color: Colors.redAccent),
                   label: const Text('Hapus', style: TextStyle(color: Colors.redAccent)),
                 ),
@@ -210,7 +214,11 @@ class _ChatListTabState extends State<ChatListTab> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.chat_bubble_outline_rounded, size: 52, color: isDark ? Colors.white38 : Colors.black38),
+                        Icon(
+                          Icons.chat_bubble_outline_rounded,
+                          size: 52,
+                          color: isDark ? Colors.white38 : Colors.black38,
+                        ),
                         const SizedBox(height: 12),
                         Text(
                           _searchQuery.isEmpty ? 'Belum ada percakapan aktif.' : 'Tidak ada chat yang cocok.',
@@ -351,8 +359,3 @@ class _ChatListTabState extends State<ChatListTab> {
     );
   }
 }
-```[cite: 8]
-
-### Catatan Singkat Sebelum Push
-* Jika `streamChatList()` di `FirebaseChatService` ternyata bertipe `Stream<List<dynamic>>`, ganti `StreamBuilder<List>>` di atas menjadi `StreamBuilder<List<dynamic>>` agar tidak memicu `argument_type_not_assignable` saat `flutter analyze`[cite: 8].
-* Pastikan juga `android_app/lib/screens/chat_list_tab.dart` yang di-commit adalah versi ini (bukan tertimpa oleh patch/ZIP lama saat CI berjalan)[cite: 8].
