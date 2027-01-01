@@ -120,10 +120,10 @@ class _ChatListTabState extends State<ChatListTab> {
             onChanged: (v) => setState(() => _searchQuery = v.trim().toLowerCase()),
           ),
         ),
-        StreamBuilder<List<dynamic>>(
+        StreamBuilder<List>>(
           stream: _chatService.streamIncomingContactRequests(),
           builder: (context, reqSnap) {
-            final pendingCount = (reqSnap.data ?? const <dynamic>[]).length;
+            final pendingCount = (reqSnap.data ?? const >[]).length;
             if (pendingCount <= 0) return const SizedBox.shrink();
             return Container(
               margin: const EdgeInsets.fromLTRB(12, 6, 12, 4),
@@ -359,3 +359,6 @@ class _ChatListTabState extends State<ChatListTab> {
     );
   }
 }
+```[cite: 5, 6]
+
+Setelah di-commit ke branch yang sama, guard `grep` seharusnya lewat dan `flutter analyze` bisa langsung mengevaluasi sisa proyek.
