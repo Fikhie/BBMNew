@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -379,19 +380,21 @@ class _ChatScreenState extends State<ChatScreen> {
       final result = await FilePicker.platform.pickFiles(withData: true);
       if (result == null || result.files.isEmpty) return;
       final pf = result.files.first;
-      List<int>? rawBytes = pf.bytes;
-      if (rawBytes == null && pf.path != null) rawBytes = await File(pf.path!).readAsBytes();
+      final Uint8List? rawBytes = pf.bytes ??
+          (pf.path != null ? await File(pf.path!).readAsBytes() : null);
       if (rawBytes == null || rawBytes.isEmpty) return;
       if (rawBytes.length > 2500000) {
         if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Ukuran file terlalu besar (maks. ~2.5 MB).')));
         return;
       }
+      final Uint8List bytes = rawBytes;
+      final String encoded = base64Encode(bytes);
       if (!mounted) return;
       setState(() {
         _pendingMediaType = 'file';
         _pendingMediaName = pf.name;
-        _pendingMediaBase64 = base64Encode(rawBytes);
+        _pendingMediaBase64 = encoded;
       });
     } catch (e) {
       if (!mounted) return;
