@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../main.dart';
 import '../services/firebase_chat_service.dart';
 import '../services/local_store_service.dart';
+import '../services/local_sync_service.dart';
 import '../services/prayer_schedule_service.dart';
 import '../widgets/tau_bubble_avatar.dart';
 import 'chat_screen.dart';
@@ -37,6 +38,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
 
   final FirebaseChatService _chatService = FirebaseChatService();
   final LocalStoreService _localStore = LocalStoreService.instance;
+  final LocalSyncService _localSync = LocalSyncService.instance;
   final PrayerScheduleService _prayerService = PrayerScheduleService.instance;
   final TextEditingController _composerCtrl = TextEditingController();
 
@@ -78,6 +80,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
   Future<void> _bootstrapOfflineAndPrayer() async {
     await _loadContactLookup();
     await _loadLocalStatusMeta();
+    unawaited(_localSync.flushOutbox());
     await _syncPrayerSchedule(forceDownload: false);
   }
 
@@ -126,6 +129,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
     final active = statuses.where((m) => !_isExpired(m)).toList();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_offlineStatusCacheKey, jsonEncode(active));
+    await _localSync.saveStatusesLocal(active);
   }
 
   Future<void> _saveLikedIds() async {
@@ -448,28 +452,51 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
     try {
       final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
       final textToSend = content.isNotEmpty ? content : (_pickedMediaName ?? 'Lampiran');
-      await _chatService.postStatus(
-        authorName: widget.currentUserName,
-        authorPin: widget.currentUserPin,
-        content: textToSend,
-        mood: '',
-      );
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final localStatus = <String, dynamic>{
+        'id': 'local_status_$nowMs',
+        'uid': uid,
+        'authorUid': uid,
+        'authorName': widget.currentUserName,
+        'authorPin': widget.currentUserPin,
+        'authorPhotoBase64': widget.currentUserPhotoBase64,
+        'content': textToSend,
+        'text': textToSend,
+        'mood': '',
+        'mediaType': _pickedMediaType ?? '',
+        'mediaName': _pickedMediaName ?? '',
+        'mediaBase64': _pickedMediaBase64 ?? '',
+        'timestamp': nowMs,
+      };
 
-      if (uid.isNotEmpty && _pickedMediaBase64 != null && _pickedMediaBase64!.isNotEmpty) {
-        try {
-          final snap = await FirebaseDatabase.instance.ref('statuses').limitToLast(1).get();
-          if (snap.exists && snap.value is Map) {
-            final map = Map<dynamic, dynamic>.from(snap.value as Map);
-            final lastKey = map.keys.last.toString();
-            await FirebaseDatabase.instance.ref('statuses/$lastKey').update({
-              'mediaType': _pickedMediaType ?? 'file',
-              'mediaName': _pickedMediaName ?? 'lampiran',
-              'mediaBase64': _pickedMediaBase64,
-              'authorUid': uid,
-              'authorPhotoBase64': widget.currentUserPhotoBase64,
-            });
-          }
-        } catch (_) {}
+      try {
+        await _chatService.postStatus(
+          authorName: widget.currentUserName,
+          authorPin: widget.currentUserPin,
+          content: textToSend,
+          mood: '',
+        );
+        if (uid.isNotEmpty && _pickedMediaBase64 != null && _pickedMediaBase64!.isNotEmpty) {
+          try {
+            final snap = await FirebaseDatabase.instance.ref('statuses').limitToLast(1).get();
+            if (snap.exists && snap.value is Map) {
+              final map = Map<dynamic, dynamic>.from(snap.value as Map);
+              final lastKey = map.keys.last.toString();
+              await FirebaseDatabase.instance.ref('statuses/$lastKey').update({
+                'mediaType': _pickedMediaType ?? 'file',
+                'mediaName': _pickedMediaName ?? 'lampiran',
+                'mediaBase64': _pickedMediaBase64,
+                'authorUid': uid,
+                'authorPhotoBase64': widget.currentUserPhotoBase64,
+              });
+            }
+          } catch (_) {}
+        }
+      } catch (_) {
+        await _localSync.enqueueOutbox('status_create', localStatus);
+        final nextCache = [localStatus, ..._cachedStatuses];
+        await _saveStatusesOffline(nextCache);
+        if (mounted) setState(() => _cachedStatuses = nextCache);
       }
 
       if (!mounted) return;
@@ -480,12 +507,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
         _pickedMediaBase64 = null;
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Status berhasil diposting.')),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal memposting status: $e')),
+        const SnackBar(content: Text('Status diproses (sinkron otomatis saat online).')),
       );
     } finally {
       if (mounted) setState(() => _isPosting = false);
@@ -652,6 +674,7 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
         ),
       ),
     );
+    ctrl.dispose();
   }
 
   void _replyPrivately(Map<String, dynamic> author) {
@@ -759,27 +782,27 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
             )
           else
             Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: order.map((name) {
-              final time = _todayPrayer[name] ?? '--:--';
-              return Expanded(
-                child: Column(
-                  children: [
-                    Text(name, style: const TextStyle(fontSize: 10.5, color: Colors.white60)),
-                    const SizedBox(height: 2),
-                    Text(
-                      time,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF00A2E8),
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: order.map((name) {
+                final time = _todayPrayer[name] ?? '--:--';
+                return Expanded(
+                  child: Column(
+                    children: [
+                      Text(name, style: const TextStyle(fontSize: 10.5, color: Colors.white60)),
+                      const SizedBox(height: 2),
+                      Text(
+                        time,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF00A2E8),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-              );
-            }).toList(),
-          ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
         ],
       ),
     );
@@ -892,8 +915,6 @@ class _TauStatusScreenState extends State<TauStatusScreen> {
     final authorName = author['name'] as String;
     final isMine = author['isMine'] as bool;
     final photoRaw = author['photoBase64'] as String;
-    final photoBytes = _tryDecodeBase64(photoRaw);
-    final initial = authorName.isNotEmpty ? authorName[0].toUpperCase() : 'T';
 
     final mediaType = (status['mediaType'] ?? '').toString().toLowerCase();
     final mediaBase64 = (status['mediaBase64'] ?? '').toString();
