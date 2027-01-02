@@ -287,7 +287,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await _chatService.unhideChatPeer(widget.peerUid);
       final defaultLabel = mediaType == 'photo'
           ? 'Foto'
-          : (mediaType == 'video' ? 'Video: $mediaName' : 'File: $mediaName');
+          : (mediaType == 'video' ? 'Video: $mediaName' : 'File:$mediaName');
       await _chatService.sendMessage(
         peerUid: widget.peerUid,
         text: caption.isNotEmpty ? caption : defaultLabel,
@@ -420,7 +420,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _sendContactInfo() async {
     setState(() => _showMoreMenu = false);
     await _chatService.unhideChatPeer(widget.peerUid);
-    await _chatService.sendMessage(peerUid: widget.peerUid, text: 'Kontak: $_resolvedPeerName (PIN: $_resolvedPeerPin)', mediaType: 'contact');
+    await _chatService.sendMessage(peerUid: widget.peerUid, text: 'Kontak: $_resolvedPeerName (PIN:$_resolvedPeerPin)', mediaType: 'contact');
     _scrollToBottom(force: true);
   }
 
@@ -670,7 +670,6 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollCtrl.dispose();
     super.dispose();
   }
-
   @override
   Widget build(BuildContext context) {
     final myUid = _chatService.currentUid;
