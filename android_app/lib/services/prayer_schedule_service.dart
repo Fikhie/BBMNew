@@ -245,7 +245,7 @@ class PrayerScheduleService {
     } catch (_) {}
   }
 
-  Future> getCities() async {
+  Future<Map<String, int>> getCities() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKeyCities);
     final result = Map<String, int>.from(defaultCities);
@@ -291,7 +291,7 @@ class PrayerScheduleService {
     return '${cityName.trim().toLowerCase()}_${year}_${month.toString().padLeft(2, '0')}';
   }
 
-  Future>?> getCachedMonth(
+  Future<Map<String, Map<String, String>>?> getCachedMonth(
     String cityName,
     int year,
     int month,
@@ -375,7 +375,7 @@ class PrayerScheduleService {
     } catch (_) {}
   }
 
-  Future?> getStrictCachedTodaySchedule(String cityName) async {
+  Future<Map<String, String>?> getStrictCachedTodaySchedule(String cityName) async {
     final now = DateTime.now();
     final dayKey = now.day.toString().padLeft(2, '0');
     final cached = await getCachedMonth(cityName, now.year, now.month);
@@ -385,7 +385,7 @@ class PrayerScheduleService {
     return Map<String, String>.from(dayMap);
   }
 
-  Future> getTodaySchedule({bool forceDownload = false}) async {
+  Future<Map<String, String>> getTodaySchedule({bool forceDownload = false}) async {
     final now = DateTime.now();
     final cityName = await getSelectedCity();
     final cached = await getCachedMonth(cityName, now.year, now.month);
@@ -412,7 +412,7 @@ class PrayerScheduleService {
     return _shiftSchedule(_fallbackSchedule(), _cityOffsetMinutes(cityName));
   }
 
-  Future>> downloadMonthSchedule({
+  Future<Map<String, Map<String, String>>> downloadMonthSchedule({
     required String cityName,
     required int year,
     required int month,
